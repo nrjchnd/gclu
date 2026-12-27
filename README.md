@@ -51,7 +51,6 @@ Graph-Compiled Language Understanding (GCLU) is a computational architecture for
 | [`jepa/`](./jepa/DESIGN.md) | Optional JEPA predictive fallback stack (INT8 ONNX Runtime + `jepa_predictor.proto` gRPC sidecar) | Tracked |
 | [`modules/`](./modules/DESIGN.md) | Portable `libgclu_core` C11 ABI, shared example graphs, and independent telephony/WebRTC module designs | Tracked |
 | [`docs/`](./docs/README.md) | Use cases, graph compilation guide, and module integration/testing guides | Tracked |
-| [`roadmap/`](./roadmap/README.md) | Phased implementation plans and trackers (Phases 1–7) | Tracked |
 | `website/` | Full modern Next.js 15 web application, clickable demos, and AI-citation endpoints | Gitignored (local only) |
 | `.archive/` | Starter specification drafts | Gitignored (local only) |
 
