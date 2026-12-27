@@ -7,4 +7,3 @@
 - [Platform Modules](Platform-Modules)
 - [Performance Benchmarks](Performance-Benchmarks)
 - [Use Cases & Guides](Use-Cases-and-Guides)
-- [Website & 3D Interactive Demo](Website-and-Interactive-Demo)

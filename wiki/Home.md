@@ -16,4 +16,3 @@ GCLU is a computational architecture for real-time voice, conversational IVR, an
 - [Platform Modules](Platform-Modules): Asterisk (Stasis), FreeSWITCH (ESL), OpenSIPS, Kamailio, Janus, LiveKit, and UniMRCP.
 - [Performance Benchmarks](Performance-Benchmarks): Reproducible latency, memory, and concurrency measurements.
 - [Use Cases & Guides](Use-Cases-and-Guides): Enterprise IVR, restaurant table booking, order lookup, and WebRTC assistants.
-- [Website & 3D Interactive Demo](Website-and-Interactive-Demo): Light-themed Next.js 15 app with Three.js WebGL graph, pre-canned neural audio, and `/llms.txt`.
