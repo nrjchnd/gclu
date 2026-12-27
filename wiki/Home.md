@@ -10,10 +10,10 @@ GCLU is a computational architecture for real-time voice, conversational IVR, an
 - **JEPA Fallback Uplift**: `90.0%` (`9/10`) vs. `70.0%` (`7/10`) direct-matching baseline, with `50 ms` timeout fault-injection and OOD rejection verified.
 
 ## Wiki Navigation
-- [[Technical-Specification|Technical Specification (v0.3)]]: Complete normative architecture and conformance requirements.
-- [[Compiler-and-BYO-LLM|Compiler & BYO LLM Stack]]: 6-stage compilation pipeline and Gemini, OpenAI, Anthropic, and Ollama providers.
-- [[JEPA-Predictive-Fallback|JEPA Predictive Fallback]]: Conditional latent-space fallback, OOD gating, and fault-injection safety.
-- [[Platform-Modules|Platform Modules]]: Asterisk (Stasis), FreeSWITCH (ESL), OpenSIPS, Kamailio, Janus, LiveKit, and UniMRCP.
-- [[Performance-Benchmarks|Performance Benchmarks]]: Reproducible latency, memory, and concurrency measurements.
-- [[Use-Cases-and-Guides|Use Cases & Guides]]: Enterprise IVR, restaurant table booking, order lookup, and WebRTC assistants.
-- [[Website-and-Interactive-Demo|Website & 3D Interactive Demo]]: Light-themed Next.js 15 app with Three.js WebGL graph, pre-canned neural audio, and `/llms.txt`.
+- [Technical Specification (v0.3)](Technical-Specification): Complete normative architecture and conformance requirements.
+- [Compiler & BYO LLM Stack](Compiler-and-BYO-LLM): 6-stage compilation pipeline and Gemini, OpenAI, Anthropic, and Ollama providers.
+- [JEPA Predictive Fallback](JEPA-Predictive-Fallback): Conditional latent-space fallback, OOD gating, and fault-injection safety.
+- [Platform Modules](Platform-Modules): Asterisk (Stasis), FreeSWITCH (ESL), OpenSIPS, Kamailio, Janus, LiveKit, and UniMRCP.
+- [Performance Benchmarks](Performance-Benchmarks): Reproducible latency, memory, and concurrency measurements.
+- [Use Cases & Guides](Use-Cases-and-Guides): Enterprise IVR, restaurant table booking, order lookup, and WebRTC assistants.
+- [Website & 3D Interactive Demo](Website-and-Interactive-Demo): Light-themed Next.js 15 app with Three.js WebGL graph, pre-canned neural audio, and `/llms.txt`.
