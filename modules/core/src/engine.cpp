@@ -14,6 +14,14 @@
 #include <unordered_map>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+#endif
+
 namespace {
 
 struct EntityDef {
@@ -230,6 +238,7 @@ struct gclu_engine {
 };
 
 struct gclu_session {
+    gclu_engine *engine = nullptr;
     std::shared_ptr<const CompiledGraph> graph;
     std::string call_id;
     std::string current_node_id;
@@ -245,6 +254,7 @@ struct gclu_session {
     std::string res_audio_ref;
     std::string res_action_id;
     std::string res_transfer_target;
+    bool last_used_jepa = false;
 
     std::string render_prompt(const std::string &tmpl) const {
         std::string out = tmpl;
@@ -401,7 +411,7 @@ struct gclu_session {
         out_result->action_id = nullptr;
         out_result->transfer_target = nullptr;
         out_result->barge_in = node.barge_in ? 1 : 0;
-        out_result->used_jepa_fallback = 0;
+        out_result->used_jepa_fallback = last_used_jepa ? 1 : 0;
 
         if (node.kind == "action" && !node.action_id.empty()) {
             res_action_id = node.action_id;
@@ -484,6 +494,7 @@ GCLU_API gclu_session_t *gclu_session_start(gclu_engine_t *engine, const char *t
         g = it->second;
     }
     auto *s = new gclu_session();
+    s->engine = engine;
     s->graph = std::move(g);
     s->call_id = call_id ? call_id : "";
     s->current_node_id = s->graph->entry_node;
@@ -492,6 +503,7 @@ GCLU_API gclu_session_t *gclu_session_start(gclu_engine_t *engine, const char *t
 
 GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, const char *input_utf8, gclu_turn_result_t *out_result) {
     if (!session || !out_result) return -1;
+    session->last_used_jepa = false;
     std::string input = input_utf8 ? input_utf8 : "";
 
     if (kind == GCLU_INPUT_EVENT && input == "session.start") {
@@ -537,6 +549,108 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
         session->populate_result_for_current_node(out_result);
         return 0;
     }
+
+#if !defined(_WIN32)
+    /* Conditional JEPA predictive fallback when primary resolution fails */
+    if (kind == GCLU_INPUT_SPEECH && session->engine && session->engine->config.jepa_endpoint &&
+        session->engine->config.jepa_endpoint[0] != '\0') {
+        std::vector<const EdgeDef *> cand_edges;
+        for (const auto &edge : session->graph->edges) {
+            if (edge.from != session->current_node_id) continue;
+            bool guards_ok = true;
+            for (const auto &g : edge.guards) {
+                if (!session->eval_guard(g)) { guards_ok = false; break; }
+            }
+            if (guards_ok) cand_edges.push_back(&edge);
+        }
+        if (!cand_edges.empty()) {
+            std::string ep = session->engine->config.jepa_endpoint;
+            if (ep.rfind("http://", 0) == 0) ep = ep.substr(7);
+            auto slash = ep.find('/');
+            if (slash != std::string::npos) ep = ep.substr(0, slash);
+            auto colon = ep.find(':');
+            std::string host = (colon == std::string::npos) ? ep : ep.substr(0, colon);
+            std::string port = (colon == std::string::npos) ? "50051" : ep.substr(colon + 1);
+
+            struct addrinfo hints{}, *ai = nullptr;
+            hints.ai_family = AF_UNSPEC;
+            hints.ai_socktype = SOCK_STREAM;
+            if (getaddrinfo(host.c_str(), port.c_str(), &hints, &ai) == 0 && ai) {
+                int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+                if (fd >= 0) {
+                    uint32_t tmo = session->engine->config.jepa_timeout_ms ? session->engine->config.jepa_timeout_ms : 50;
+                    struct timeval tv{ static_cast<time_t>(tmo / 1000), static_cast<suseconds_t>((tmo % 1000) * 1000) };
+                    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                    if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
+                        std::ostringstream body;
+                        std::string esc_utt;
+                        for (char c : input) {
+                            if (c == '"' || c == '\\') esc_utt.push_back('\\');
+                            esc_utt.push_back(c);
+                        }
+                        body << "{\"graph_id\":\"" << session->graph->graph_id
+                             << "\",\"utterance\":\"" << esc_utt
+                             << "\",\"permitted_candidate_ids\":[";
+                        for (size_t i = 0; i < cand_edges.size(); ++i) {
+                            if (i > 0) body << ",";
+                            body << "\"" << cand_edges[i]->to << "\"";
+                        }
+                        body << "]}";
+                        std::string bstr = body.str();
+                        std::ostringstream req;
+                        req << "POST /predict HTTP/1.1\r\nHost: " << host << ":" << port
+                            << "\r\nContent-Type: application/json\r\nContent-Length: " << bstr.size()
+                            << "\r\nConnection: close\r\n\r\n" << bstr;
+                        std::string rstr = req.str();
+                        send(fd, rstr.data(), rstr.size(), 0);
+                        std::string resp;
+                        char buf[2048];
+                        ssize_t n;
+                        while ((n = recv(fd, buf, sizeof(buf), 0)) > 0) {
+                            resp.append(buf, static_cast<size_t>(n));
+                        }
+                        auto hdr_end = resp.find("\r\n\r\n");
+                        if (hdr_end != std::string::npos) {
+                            gclu::JsonValue jresp;
+                            std::string jerr;
+                            if (gclu::parse_json(resp.substr(hdr_end + 4), jresp, jerr)) {
+                                const auto *cands = jresp.get("candidates");
+                                if (cands && cands->is_array() && !cands->as_array().empty()) {
+                                    const auto &arr = cands->as_array();
+                                    std::string top_node = arr[0].get_string("node_id");
+                                    const auto *cv0 = arr[0].get("confidence");
+                                    double c0 = (cv0 && cv0->is_number()) ? std::get<double>(cv0->data) : 0.0;
+                                    double c1 = 0.0;
+                                    if (arr.size() > 1) {
+                                        const auto *cv1 = arr[1].get("confidence");
+                                        if (cv1 && cv1->is_number()) c1 = std::get<double>(cv1->data);
+                                    }
+                                    if (c0 >= session->engine->config.jepa_min_conf &&
+                                        (c0 - c1) >= session->engine->config.jepa_min_margin) {
+                                        for (const auto *ce : cand_edges) {
+                                            if (ce->to == top_node) {
+                                                session->current_node_id = ce->to;
+                                                session->node_retries[session->current_node_id] = 0;
+                                                session->last_used_jepa = true;
+                                                session->populate_result_for_current_node(out_result);
+                                                close(fd);
+                                                freeaddrinfo(ai);
+                                                return 0;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    close(fd);
+                }
+                freeaddrinfo(ai);
+            }
+        }
+    }
+#endif
 
     /* No match: increment retries and route to recovery / escalation if exceeded */
     int &retries = session->node_retries[session->current_node_id];
