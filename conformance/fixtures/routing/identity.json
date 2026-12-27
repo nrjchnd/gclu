@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "contract": "modules/common/ROUTING.md",
+  "sources": ["file", "sqlite", "http"],
+  "identity_fields": ["tenant_id", "did", "graph_id", "environment", "revision", "package_digest"],
+  "header_allowlist": ["X-Request-ID", "X-Trace-ID"],
+  "vectors": [
+    {
+      "id": "did_and_tenant_conflict",
+      "trusted_identity": {"tenant_id": "tenant-a", "did": "+15550001", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "records": [{"key_type": "did", "key": "+15550001", "tenant_id": "tenant-b", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"key_type": "tenant", "key": "tenant-a", "tenant_id": "tenant-a", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+      "request_headers": {},
+      "expected": {"result": "reject", "reason": "identity_conflict", "fallback": false}
+    },
+    {
+      "id": "same_did_consistent_across_sources",
+      "trusted_identity": {"tenant_id": "tenant-a", "did": "+15550001", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "records": [{"key_type": "did", "key": "+15550001", "tenant_id": "tenant-a", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+      "request_headers": {},
+      "expected": {"result": "accept", "selected_key_type": "did", "selected_key": "+15550001", "equivalent_result_required_for": ["file", "sqlite", "http"]}
+    },
+    {
+      "id": "empty_keys_never_match_or_default",
+      "trusted_identity": {"tenant_id": "", "did": "", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "records": [{"key_type": "did", "key": "", "tenant_id": "tenant-a"}, {"key_type": "tenant", "key": "   ", "tenant_id": "tenant-a"}, {"key_type": "default", "key": "default", "tenant_id": "tenant-a"}],
+      "request_headers": {},
+      "expected": {"result": "reject", "reason": "no_usable_identity_key", "fallback": false}
+    },
+    {
+      "id": "untrusted_identity_headers_cannot_override_context",
+      "trusted_identity": {"tenant_id": "tenant-a", "did": "+15550001", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "records": [{"key_type": "did", "key": "+15550001", "tenant_id": "tenant-a", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+      "request_headers": {"X-GCLU-Tenant": "tenant-b", "X-GCLU-Graph": "graph-b", "X-GCLU-Revision": "r99", "X-Forwarded-Tenant": "tenant-b", "X-Request-ID": "req-1"},
+      "expected": {"result": "accept", "tenant_id": "tenant-a", "forwarded_headers": {"X-Request-ID": "req-1"}, "ignored_headers": ["X-GCLU-Tenant", "X-GCLU-Graph", "X-GCLU-Revision", "X-Forwarded-Tenant"], "equivalent_result_required_for": ["file", "sqlite", "http"]}
+    },
+    {
+      "id": "graph_or_revision_mismatch_rejected_without_tenant_fallback",
+      "trusted_identity": {"tenant_id": "tenant-a", "did": "+15550001", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "records": [{"key_type": "did", "key": "+15550001", "tenant_id": "tenant-a", "graph_id": "graph-b", "environment": "prod", "revision": "r6", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, {"key_type": "tenant", "key": "tenant-a", "tenant_id": "tenant-a", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+      "request_headers": {},
+      "expected": {"result": "reject", "reason": "identity_conflict", "fallback": false, "equivalent_result_required_for": ["file", "sqlite", "http"]}
+    },
+    {
+      "id": "package_digest_mismatch_rejected",
+      "trusted_identity": {"tenant_id": "tenant-a", "did": "+15550001", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "records": [{"key_type": "did", "key": "+15550001", "tenant_id": "tenant-a", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}],
+      "request_headers": {},
+      "expected": {"result": "reject", "reason": "identity_conflict", "fallback": false}
+    },
+    {
+      "id": "http_arbitrary_headers_not_forwarded",
+      "trusted_identity": {"tenant_id": "tenant-a", "did": "+15550001", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "records": [{"key_type": "did", "key": "+15550001", "tenant_id": "tenant-a", "graph_id": "graph-a", "environment": "prod", "revision": "r7", "package_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],
+      "request_headers": {"Authorization": "caller-token", "Cookie": "session", "X-Request-ID": "req-2", "X-Unknown": "value"},
+      "expected": {"result": "accept", "forwarded_headers": {"X-Request-ID": "req-2"}, "stripped_headers": ["Authorization", "Cookie", "X-Unknown"], "source": "http"}
+    }
+  ]
+}

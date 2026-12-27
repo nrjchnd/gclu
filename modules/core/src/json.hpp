@@ -2,6 +2,8 @@
 #define GCLU_JSON_HPP
 
 #include <map>
+#include <cmath>
+#include <limits>
 #include <string>
 #include <variant>
 #include <vector>
@@ -30,7 +32,11 @@ struct JsonValue {
         return is_bool() ? std::get<bool>(data) : def;
     }
     int as_int(int def = 0) const {
-        return is_number() ? static_cast<int>(std::get<double>(data)) : def;
+        if (!is_number()) return def;
+        const double value = std::get<double>(data);
+        if (!std::isfinite(value) || value < std::numeric_limits<int>::min() ||
+            value > std::numeric_limits<int>::max() || std::floor(value) != value) return def;
+        return static_cast<int>(value);
     }
     const JsonArray &as_array() const {
         static const JsonArray empty;
@@ -60,6 +66,9 @@ struct JsonValue {
     }
 };
 
+// Parses strict UTF-8 JSON. Limits: 1 MiB input, 64 nested arrays/objects,
+// 256 KiB decoded bytes per string, and finite numbers with magnitude <= 1e100.
+// Duplicate object keys, malformed UTF-8, and unpaired UTF-16 surrogates fail.
 bool parse_json(const std::string &src, JsonValue &out, std::string &err);
 
 } // namespace gclu

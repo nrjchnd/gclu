@@ -1,0 +1,61 @@
+{
+  "fixture_id": "booking-time-validation",
+  "description": "Rejects out-of-range hours and minutes, then accepts a valid locale-style time.",
+  "graph_file": "modules/examples/restaurant-booking.gclu.json",
+  "tenant_id": "demo-bistro",
+  "graph_id": "restaurant-booking",
+  "verify_sha256": true,
+  "turns": [
+    {
+      "kind": "event",
+      "input": "session.start",
+      "expect_node": "n_greet",
+      "expect_outcome": "continue",
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "book",
+      "expect_node": "n_collect_party_size",
+      "expect_outcome": "continue",
+      "expect_response_contains": "How many guests",
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "eight",
+      "expect_node": "n_collect_time",
+      "expect_outcome": "continue",
+      "expect_response_contains": "What time",
+      "expect_entities": { "party_size": "8", "reservation_time": null },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "99",
+      "expect_node": "n_collect_time",
+      "expect_outcome": "continue",
+      "expect_response_contains": "What time",
+      "expect_entities": { "party_size": "8", "reservation_time": null },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "8:99",
+      "expect_node": "n_collect_time",
+      "expect_outcome": "continue",
+      "expect_response_contains": "What time",
+      "expect_entities": { "party_size": "8", "reservation_time": null },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "6:30 pm",
+      "expect_node": "n_confirm_booking",
+      "expect_outcome": "continue",
+      "expect_response_contains": "Confirming a table for 8 at 6:30 pm",
+      "expect_entities": { "party_size": "8", "reservation_time": "6:30 pm" },
+      "expect_action_count": 0
+    }
+  ]
+}

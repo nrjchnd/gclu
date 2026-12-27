@@ -20,8 +20,26 @@
           "type": { "type": "string", "enum": ["string", "integer", "number", "boolean", "date", "time", "enum", "identifier"] },
           "pattern": { "type": "string" },
           "values": { "type": "array", "items": { "type": "string" } },
-          "dtmf_pattern": { "type": "string" }
-        }
+          "dtmf_pattern": { "type": "string", "description": "Regular expression applied to keypad digits after DTMF collection; it does not accept speech input." },
+          "minimum": { "type": "number" },
+          "maximum": { "type": "number" },
+          "locale": { "type": "string", "description": "Optional BCP 47 locale override for parsing this entity; otherwise use the graph locale." }
+        },
+        "allOf": [
+          {
+            "if": { "properties": { "type": { "const": "integer" } }, "required": ["type"] },
+            "then": {
+              "properties": {
+                "minimum": { "type": "integer" },
+                "maximum": { "type": "integer" }
+              }
+            }
+          },
+          {
+            "if": { "properties": { "type": { "enum": ["string", "boolean", "date", "time", "enum", "identifier"] } }, "required": ["type"] },
+            "then": { "not": { "anyOf": [{ "required": ["minimum"] }, { "required": ["maximum"] }] } }
+          }
+        ]
       }
     },
     "actions": {
@@ -65,7 +83,7 @@
           "id": { "type": "string" },
           "from": { "type": "string" },
           "to": { "type": "string" },
-          "priority": { "type": "integer", "default": 100 },
+          "priority": { "type": "integer", "default": 100, "description": "Strict JSON integer; booleans, strings, and fractions are invalid." },
           "expressions": {
             "type": "object",
             "properties": {
@@ -76,8 +94,9 @@
             }
           },
           "extract_entities": { "type": "array", "items": { "type": "string" } },
+          "clear_entities": { "type": "array", "uniqueItems": true, "items": { "type": "string" } },
           "guards": { "type": "array", "items": { "type": "string" } },
-          "requires_confirmation": { "type": "boolean", "default": false }
+          "requires_confirmation": { "type": "boolean", "default": false, "description": "Requires a fresh explicit affirmative input for this edge before an action can dispatch. A prediction is never confirmation; consent is invalidated when its bound entity values change." }
         }
       }
     }

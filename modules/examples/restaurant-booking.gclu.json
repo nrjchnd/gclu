@@ -108,7 +108,7 @@
       "to": "n_collect_time",
       "priority": 10,
       "extract_entities": ["party_size"],
-      "guards": ["entity_present('party_size')"]
+      "guards": ["entity_present('party_size')", "entity_fresh('party_size')"]
     },
     {
       "id": "e_time_captured",
@@ -116,7 +116,7 @@
       "to": "n_confirm_booking",
       "priority": 10,
       "extract_entities": ["reservation_time"],
-      "guards": ["entity_present('reservation_time')"]
+      "guards": ["entity_present('reservation_time')", "entity_fresh('reservation_time')"]
     },
     {
       "id": "e_confirm_yes",
@@ -136,7 +136,8 @@
       "expressions": {
         "exact": ["no", "change", "different time"],
         "dtmf": ["2"]
-      }
+      },
+      "clear_entities": ["reservation_time"]
     },
     {
       "id": "e_book_ok",

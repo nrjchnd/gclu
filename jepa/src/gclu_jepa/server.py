@@ -54,8 +54,12 @@ def _make_handler(predictor: JepaPredictor, artificial_delay_ms: int):
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                # A caller can legitimately abandon a prediction at its deadline.
+                self.close_connection = True
 
     return Handler
 

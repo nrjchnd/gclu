@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "synthetic_only": true,
+  "description": "Redaction expectations and sink policy vectors. Values are artificial test strings, not customer records.",
+  "vectors": [
+    {
+      "id": "email_basic",
+      "data_class": "direct_identifier.email",
+      "input": "Contact zed@example.invalid about the reservation",
+      "expected_redacted": "Contact [REDACTED_EMAIL] about the reservation",
+      "sinks": {
+        "provider_request": "allow_redacted",
+        "application_log": "allow_redacted",
+        "audit_store": "deny_value",
+        "test_artifact": "allow_synthetic_only"
+      }
+    },
+    {
+      "id": "phone_basic",
+      "data_class": "direct_identifier.phone",
+      "input": "Call 0412 345 678 when ready",
+      "expected_redacted": "Call [REDACTED_PHONE] when ready",
+      "sinks": {
+        "provider_request": "allow_redacted",
+        "application_log": "allow_redacted",
+        "audit_store": "deny_value",
+        "test_artifact": "allow_synthetic_only"
+      }
+    },
+    {
+      "id": "payment_card_basic",
+      "data_class": "direct_identifier.payment_card",
+      "input": "Card 4111 1111 1111 1111",
+      "expected_redacted": "Card [REDACTED_CARD]",
+      "sinks": {
+        "provider_request": "allow_redacted",
+        "application_log": "allow_redacted",
+        "audit_store": "deny_value",
+        "test_artifact": "allow_synthetic_only"
+      }
+    },
+    {
+      "id": "opaque_metadata",
+      "data_class": "tenant_operational_identifier",
+      "input": "tenant_demo_01",
+      "expected_redacted": "tenant_demo_01",
+      "sinks": {
+        "provider_request": "deny_by_default",
+        "application_log": "allow_scoped_opaque_id",
+        "audit_store": "allow_scoped_opaque_id",
+        "test_artifact": "allow_synthetic_only"
+      }
+    },
+    {
+      "id": "conversation_content",
+      "data_class": "conversation_content",
+      "input": "My order number is SYNTH-ORDER-2048",
+      "expected_redacted": null,
+      "sinks": {
+        "provider_request": "deny_unclassified_content",
+        "application_log": "deny_value",
+        "audit_store": "deny_value",
+        "test_artifact": "allow_synthetic_only"
+      }
+    },
+    {
+      "id": "credential_like_value",
+      "data_class": "secret",
+      "input": "sk-test-SYNTHETIC-DO-NOT-USE",
+      "expected_redacted": null,
+      "sinks": {
+        "provider_request": "deny_value",
+        "application_log": "deny_value",
+        "audit_store": "deny_value",
+        "test_artifact": "allow_synthetic_only"
+      }
+    }
+  ],
+  "sink_policy": {
+    "provider_request": ["allow_redacted"],
+    "application_log": ["allow_redacted", "allow_scoped_opaque_id", "allow_coarse_metadata"],
+    "audit_store": ["allow_scoped_opaque_id", "allow_coarse_metadata"],
+    "test_artifact": ["allow_synthetic_only"]
+  }
+}

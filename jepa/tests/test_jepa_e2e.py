@@ -8,53 +8,20 @@ import threading
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+COMPILER_SRC = ROOT / "compiler" / "src"
+if str(COMPILER_SRC) not in sys.path:
+    sys.path.insert(0, str(COMPILER_SRC))
 sys.path.insert(0, str(ROOT / "jepa" / "src"))
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
+from gclu_runtime import RuntimeConfig, TurnResult, load_core_lib
 from gclu_jepa.indexer import build_jepa_index
 from gclu_jepa.server import create_server
-from eval_baseline_accuracy import HELD_OUT_CASES
+from eval_baseline_accuracy import HELD_OUT_CASES, evaluate_baseline
 
 
-class RuntimeConfig(ctypes.Structure):
-    _fields_ = [
-        ("jepa_endpoint", ctypes.c_char_p),
-        ("jepa_timeout_ms", ctypes.c_uint32),
-        ("jepa_min_conf", ctypes.c_float),
-        ("jepa_min_margin", ctypes.c_float),
-    ]
-
-
-class TurnResult(ctypes.Structure):
-    _fields_ = [
-        ("outcome", ctypes.c_int),
-        ("current_node_id", ctypes.c_char_p),
-        ("response_text", ctypes.c_char_p),
-        ("audio_ref", ctypes.c_char_p),
-        ("action_id", ctypes.c_char_p),
-        ("transfer_target", ctypes.c_char_p),
-        ("barge_in", ctypes.c_int),
-        ("used_jepa_fallback", ctypes.c_int),
-    ]
-
-
-def _load_lib(lib_path: Path) -> ctypes.CDLL:
-    lib = ctypes.CDLL(str(lib_path))
-    lib.gclu_engine_create.argtypes = [ctypes.POINTER(RuntimeConfig)]
-    lib.gclu_engine_create.restype = ctypes.c_void_p
-    lib.gclu_engine_load_graph_file.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
-    lib.gclu_engine_load_graph_file.restype = ctypes.c_int
-    lib.gclu_engine_destroy.argtypes = [ctypes.c_void_p]
-    lib.gclu_session_start.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
-    lib.gclu_session_start.restype = ctypes.c_void_p
-    lib.gclu_session_step.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p, ctypes.POINTER(TurnResult)]
-    lib.gclu_session_step.restype = ctypes.c_int
-    lib.gclu_session_end.argtypes = [ctypes.c_void_p]
-    return lib
-
-
-def run_jepa_eval(lib_path: Path) -> dict:
-    lib = _load_lib(lib_path)
+def run_jepa_eval(lib_path: Path | None = None) -> dict:
+    lib = load_core_lib(lib_path)
     gpath = ROOT / "modules" / "examples" / "restaurant-booking.gclu.json"
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -149,8 +116,17 @@ def run_jepa_eval(lib_path: Path) -> dict:
     }
 
 
+def test_prediction_and_dependency_outages():
+    baseline = evaluate_baseline()
+    assisted = run_jepa_eval()
+    assert assisted["total"] == baseline["total"] == len(HELD_OUT_CASES)
+    assert assisted["jepa_matched"] > baseline["direct_matched"]
+    assert assisted["jepa_invocations_accepted"] > 0
+    assert assisted["fault_injection_timeout_passed"]
+    assert assisted["fault_injection_unavailable_passed"]
+
+
 if __name__ == "__main__":
-    lib_file = Path("/tmp/jepa_core_build/libgclu_core.so")
-    report = run_jepa_eval(lib_file)
+    report = run_jepa_eval()
     print(json.dumps(report, indent=2))
     assert report["jepa_matched"] > 7, "Expected JEPA to improve coverage over 7/10 baseline"

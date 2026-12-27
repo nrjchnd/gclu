@@ -28,7 +28,7 @@ def test_multi_source_per_call_graph_resolution(tmp_path: Path) -> None:
         tenant="demo-bistro",
         graph_id="restaurant-booking",
         call_id="c-900",
-        headers={"X-GCLU-Tenant": "demo-bistro"},
+        headers={"X-Request-ID": "req-900"},
     )
 
     # 1. Flat-file config resolution
@@ -45,7 +45,7 @@ def test_multi_source_per_call_graph_resolution(tmp_path: Path) -> None:
     conn.close()
     assert resolve_from_sqlite_db(db, ctx)["graph_id"] == "restaurant-booking"
 
-    # 3. HTTP endpoint with template variables ({did}, {ani}, {tenant}, {header.X-GCLU-Tenant})
+    # 3. HTTP endpoint with trusted route fields and approved metadata.
     seen_paths: list[str] = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -65,11 +65,11 @@ def test_multi_source_per_call_graph_resolution(tmp_path: Path) -> None:
     port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     try:
-        tmpl = f"http://127.0.0.1:{port}/graphs?did={{did}}&ani={{ani}}&tenant={{tenant}}&hdr={{header.X-GCLU-Tenant}}"
+        tmpl = f"http://127.0.0.1:{port}/graphs?did={{did}}&ani={{ani}}&tenant={{tenant}}&hdr={{header.X-Request-ID}}"
         g = resolve_from_http(tmpl, ctx)
         assert g["graph_id"] == "restaurant-booking"
         assert "did=%2B61390001111" in seen_paths[0]
-        assert "hdr=demo-bistro" in seen_paths[0]
+        assert "hdr=req-900" in seen_paths[0]
     finally:
         srv.shutdown()
         srv.server_close()

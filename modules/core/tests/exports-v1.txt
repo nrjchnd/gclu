@@ -1,0 +1,14 @@
+# GCLU Core ABI v1 public dynamic symbols
+gclu_engine_create
+gclu_engine_load_graph_file
+gclu_engine_load_graph_memory
+gclu_engine_activate_revision
+gclu_engine_destroy
+gclu_session_start
+gclu_session_step
+gclu_session_action_result
+gclu_session_get_revision
+gclu_session_get_entity
+gclu_session_end
+gclu_expand_template
+gclu_resolve_and_load_graph

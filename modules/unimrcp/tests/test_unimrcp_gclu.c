@@ -1,6 +1,6 @@
 #include "gclu_core.h"
 #include "gclu_resolver.h"
-#include <assert.h>
+#include "../../core/tests/check.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -33,18 +33,18 @@ int main(void) {
     mrcp_gclu_bus_t bus = { on_mrcp_ev };
 
     gclu_session_t *s = NULL;
-    assert(mrcp_gclu_on_channel_create(eng, &rcfg, &attrs, &bus, NULL, &s) == 0);
-    assert(s != NULL);
+    GCLU_CHECK(mrcp_gclu_on_channel_create(eng, &rcfg, &attrs, &bus, NULL, &s) == 0);
+    GCLU_CHECK(s != NULL);
 
     char srgs[512];
-    assert(mrcp_gclu_build_srgs("n_welcome", srgs, sizeof(srgs)) == 0);
-    assert(strstr(srgs, "<grammar root=\"n_welcome\"") != NULL);
+    GCLU_CHECK(mrcp_gclu_build_srgs("n_welcome", srgs, sizeof(srgs)) == 0);
+    GCLU_CHECK(strstr(srgs, "<grammar root=\"n_welcome\"") != NULL);
 
     gclu_turn_result_t res;
-    assert(mrcp_gclu_handle_nlsml(s, "<result><interpretation><input>123456</input></interpretation></result>", &bus, NULL, "mrcp-1", &res) == 0);
-    assert(res.outcome == GCLU_OUTCOME_ACTION);
-    assert(strcmp(res.action_id, "act_lookup_order") == 0);
-    assert(mrcp_events == 2);
+    GCLU_CHECK(mrcp_gclu_handle_nlsml(s, "<result><interpretation><input>123456</input></interpretation></result>", &bus, NULL, "mrcp-1", &res) == 0);
+    GCLU_CHECK(res.outcome == GCLU_OUTCOME_ACTION);
+    GCLU_CHECK(strcmp(res.action_id, "act_lookup_order") == 0);
+    GCLU_CHECK(mrcp_events == 2);
 
     gclu_session_end(s);
     gclu_engine_destroy(eng);

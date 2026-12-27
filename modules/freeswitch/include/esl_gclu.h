@@ -23,6 +23,10 @@ typedef struct {
     int (*send_esl_command)(void *esl_conn, const char *raw_esl_cmd);
 } esl_gclu_transport_t;
 
+typedef struct {
+    int (*dispatch_action)(void *esl_conn, const char *action_id, char *payload_json, size_t payload_sz);
+} esl_gclu_action_hooks_t;
+
 /* Parse plain-text ESL event frame (Key: Value lines) */
 int esl_parse_plain_event(const char *raw_frame, esl_parsed_event_t *out_evt);
 
@@ -32,6 +36,10 @@ int esl_format_sendmsg(const char *uuid, const char *app_name, const char *app_a
 /* Handle one ESL event against libgclu_core + per-call resolver */
 int esl_gclu_handle_event(gclu_engine_t *engine, gclu_session_t **io_session, const gclu_resolver_config_t *resolver_cfg,
                           const esl_parsed_event_t *evt, const esl_gclu_transport_t *transport, void *esl_conn);
+int esl_gclu_handle_event_with_actions(gclu_engine_t *engine, gclu_session_t **io_session,
+                          const gclu_resolver_config_t *resolver_cfg, const esl_parsed_event_t *evt,
+                          const esl_gclu_transport_t *transport, void *esl_conn,
+                          const esl_gclu_action_hooks_t *action_hooks);
 
 #ifdef __cplusplus
 }

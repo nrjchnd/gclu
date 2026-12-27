@@ -1,0 +1,92 @@
+{
+  "fixture_id": "guard-semantics-b02",
+  "description": "Shared vectors for guard grammar, missing values, ranking, ties, fresh captures and corrections.",
+  "specification": "SPECIFICATION.md#51-guards-priorities-and-corrections",
+  "vectors": [
+    {
+      "id": "reject-leading-zero",
+      "guard": "party_size >= -01",
+      "expected": {"valid": false, "error": "invalid_guard_syntax"}
+    },
+    {
+      "id": "reject-quoted-operator",
+      "guard": "party_size == 1 'or' party_size == 2",
+      "expected": {"valid": false, "error": "invalid_guard_syntax"}
+    },
+    {
+      "id": "nested-and-before-or",
+      "guard": "entity_present('party_size') and (entity_fresh('reservation_time') or action_success == true)",
+      "context": {"entities": {"party_size": {"value": 4, "fresh": false}, "reservation_time": {"value": "19:00", "fresh": true}}, "vars": {"action_success": false}},
+      "expected": {"valid": true, "value": true}
+    },
+    {
+      "id": "not-and-parentheses",
+      "guard": "not (entity_present('reservation_time') or action_success == true)",
+      "context": {"entities": {"reservation_time": {"value": null, "fresh": false}}, "vars": {"action_success": false}},
+      "expected": {"valid": true, "value": true}
+    },
+    {
+      "id": "missing-equality-false",
+      "guard": "action_success == true",
+      "context": {"entities": {}, "vars": {}},
+      "expected": {"valid": true, "value": false}
+    },
+    {
+      "id": "missing-inequality-false",
+      "guard": "action_success != true",
+      "context": {"entities": {}, "vars": {}},
+      "expected": {"valid": true, "value": false}
+    },
+    {
+      "id": "retained-is-present-not-fresh",
+      "guard": "entity_present('reservation_time') and not entity_fresh('reservation_time')",
+      "context": {"entities": {"reservation_time": {"value": "18:30", "fresh": false}}, "vars": {}},
+      "expected": {"valid": true, "value": true}
+    },
+    {
+      "id": "correction-replaces-only-captured-entity",
+      "event_captures": {"reservation_time": "19:15"},
+      "before": {"entities": {"party_size": {"value": 4, "fresh": false}, "reservation_time": {"value": "18:30", "fresh": false}}},
+      "after": {"entities": {"party_size": {"value": 4, "fresh": false}, "reservation_time": {"value": "19:15", "fresh": true}}},
+      "expected": {"party_size_retained": true, "reservation_time_replaced": true}
+    },
+    {
+      "id": "invalid-single-equals",
+      "guard": "action_success = true",
+      "expected": {"valid": false, "error": "invalid_guard_syntax"}
+    },
+    {
+      "id": "invalid-chained-comparison",
+      "guard": "party_size > 1 < 9",
+      "expected": {"valid": false, "error": "invalid_guard_syntax"}
+    },
+    {
+      "id": "invalid-unknown-function",
+      "guard": "has_entity('party_size')",
+      "expected": {"valid": false, "error": "unknown_guard_function"}
+    },
+    {
+      "id": "invalid-trailing-token",
+      "guard": "action_success == true maybe",
+      "expected": {"valid": false, "error": "invalid_guard_syntax"}
+    },
+    {
+      "id": "priority-lower-number-wins-after-guard-filter",
+      "candidates": [
+        {"edge_id": "e_low_blocked", "priority": 1, "guards": ["entity_fresh('reservation_time')"], "context": {"entities": {"reservation_time": {"value": "18:00", "fresh": false}}}},
+        {"edge_id": "e_regular", "priority": 10, "guards": ["entity_present('reservation_time')"], "context": {"entities": {"reservation_time": {"value": "18:00", "fresh": false}}}},
+        {"edge_id": "e_fallback", "priority": 20, "guards": [], "context": {"entities": {}, "vars": {}}}
+      ],
+      "expected": {"eligible_edge_ids": ["e_regular", "e_fallback"], "selected_edge_id": "e_regular", "outcome": "selected"}
+    },
+    {
+      "id": "equal-best-priority-is-ambiguous",
+      "candidates": [
+        {"edge_id": "e_a", "priority": 10, "guards": []},
+        {"edge_id": "e_b", "priority": 10, "guards": ["action_success == true"], "context": {"entities": {}, "vars": {"action_success": true}}},
+        {"edge_id": "e_later", "priority": 20, "guards": []}
+      ],
+      "expected": {"eligible_edge_ids": ["e_a", "e_b", "e_later"], "best_priority": 10, "outcome": "ambiguous", "selected_edge_id": null}
+    }
+  ]
+}

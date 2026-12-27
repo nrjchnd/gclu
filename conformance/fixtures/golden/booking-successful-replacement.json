@@ -1,0 +1,86 @@
+{
+  "fixture_id": "booking-successful-replacement",
+  "description": "A rejected correction cannot reuse the old time; a newly captured replacement can be confirmed and booked.",
+  "graph_file": "modules/examples/restaurant-booking.gclu.json",
+  "tenant_id": "demo-bistro",
+  "graph_id": "restaurant-booking",
+  "verify_sha256": true,
+  "turns": [
+    {
+      "kind": "event",
+      "input": "session.start",
+      "expect_node": "n_greet",
+      "expect_outcome": "continue",
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "book",
+      "expect_node": "n_collect_party_size",
+      "expect_outcome": "continue",
+      "expect_response_contains": "How many guests",
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "eight",
+      "expect_node": "n_collect_time",
+      "expect_outcome": "continue",
+      "expect_response_contains": "What time",
+      "expect_entities": { "party_size": "8", "reservation_time": null },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "eight",
+      "expect_node": "n_confirm_booking",
+      "expect_outcome": "continue",
+      "expect_response_contains": "Confirming a table for 8 at 8",
+      "expect_entities": { "party_size": "8", "reservation_time": "8" },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "change",
+      "expect_node": "n_collect_time",
+      "expect_outcome": "continue",
+      "expect_response_contains": "What time",
+      "expect_entities": { "party_size": "8", "reservation_time": null },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "not sure",
+      "expect_node": "n_collect_time",
+      "expect_outcome": "continue",
+      "expect_response_contains": "What time",
+      "expect_entities": { "party_size": "8", "reservation_time": null },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "7 pm",
+      "expect_node": "n_confirm_booking",
+      "expect_outcome": "continue",
+      "expect_response_contains": "Confirming a table for 8 at 7 pm",
+      "expect_entities": { "party_size": "8", "reservation_time": "7 pm" },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "yes",
+      "expect_node": "n_exec_book",
+      "expect_outcome": "action",
+      "expect_action_id": "act_book_table",
+      "expect_entities": { "party_size": "8", "reservation_time": "7 pm" },
+      "expect_action_count": 1,
+      "action_result": {
+        "success": true,
+        "payload": "{\"booking_ref\":\"RB-101\"}",
+        "expect_node": "n_done",
+        "expect_outcome": "terminal",
+        "expect_response_contains": "Your table is booked for 8 at 7 pm"
+      }
+    }
+  ]
+}

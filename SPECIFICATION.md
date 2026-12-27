@@ -180,7 +180,46 @@ A GCLU graph consists of the following fundamental elements.
 
 Semantic nodes and subgraphs can be reused across multiple conversation paths to minimise graph size and prevent unnecessary duplication.
 
+### 5.1 Guards, priorities and corrections
+
+An edge's `guards` member is an optional array of guard expressions. Every listed expression must evaluate true for that edge to be eligible; an absent or empty array imposes no guard. Guard expressions use this grammar (ASCII whitespace may surround tokens):
+
+```text
+expr       := or_expr
+or_expr    := and_expr (("or" | "||") and_expr)*
+and_expr   := unary (("and" | "&&") unary)*
+unary      := "not" unary | "(" expr ")" | predicate
+predicate  := "entity_present(" string ")"
+            | "entity_fresh(" string ")"
+            | identifier comparison literal
+comparison := "==" | "!=" | "<" | "<=" | ">" | ">="
+literal    := true | false | null | number | string
+identifier := [A-Za-z_][A-Za-z0-9_]*
+```
+
+Reserve `true`, `false`, `null`, `not`, `and`, `or`, `entity_present` and `entity_fresh` as keywords. Reject unescaped control characters and any backslash escape other than a backslash or the enclosing quote. An omitted edge priority defaults to integer 100. Reject fractions, booleans and strings for priority.
+
+`string` is a single-quoted or double-quoted string with backslash escaping for its quote and backslash. `number` is a JSON number. Identifiers name a declared entity or a runtime result variable such as `action_success`; function names and keywords are case-sensitive. `and` binds more tightly than `or`; `not` binds most tightly, and parentheses override precedence. Chained comparisons, unknown functions, undeclared identifiers, malformed literals and trailing tokens are invalid. Compilers must reject invalid guard syntax and references with the owning edge ID. Runtime graph loaders must reject such a graph; they must not reinterpret or skip a bad predicate.
+
+Guard evaluation is deterministic and fail-closed. `entity_present(name)` is true exactly when the session has a non-null valid value for that entity. `entity_fresh(name)` additionally requires that value to have been successfully captured from the current input event. A comparison involving a missing or null identifier evaluates false, including `!=`; `not` may negate that false result. Boolean operators short-circuit only as an optimization and have ordinary Boolean truth tables. Type-incompatible comparisons evaluate false. A guard failure makes its edge ineligible; it does not cause an action or state update.
+
+For a resolved input, first discard edges whose source is not the active node, whose expression does not match, or whose guards are not all true. Among the remaining candidates, the numerically smallest integer `priority` wins (the examples use 10 and 20). Priority never makes a guard-passing edge eligible by itself. If two or more eligible edges share the best priority, resolution is ambiguous, even if they share a destination; take the graph's configured clarification/recovery path and perform none of those transitions. Do not use file order, edge ID, or incidental runtime order to break a tie. If no candidate remains, use the configured no-match recovery behavior.
+
+Each accepted input event has a fresh-capture set. Only entities successfully extracted and validated from that event enter the set. An explicit request to change a field invalidates that field and any consent depending on it when entering recollection. Unaffected fields remain available. A failed or ambiguous extraction commits nothing. Edges requiring a new capture must check freshness, implicitly for required extraction or explicitly through `entity_fresh(name)`. In the booking example, asking to change time immediately clears the old time while retaining party size.
+
+### 5.2 Entity types, locale, DTMF and consent
+
+An entity declares one of `string`, `integer`, `number`, `boolean`, `date`, `time`, `enum` or `identifier`. `minimum` and `maximum` are optional inclusive bounds and are valid only for `integer` and `number`; integer bounds must themselves be JSON integers. If both are present, minimum must not exceed maximum. A `pattern` is applied to the normalized textual representation after extraction. `values`, when supplied for an enum, is its allowed string set. Missing constraints impose no additional bound.
+
+The graph-level `locale` is the default locale for entity parsing. An entity may supply its own `locale` override, expressed as a BCP 47 language tag. Preserve a validated bare hour without inventing a meridiem. Accept hours 0–23 without a suffix or 1–12 with am or pm. Minutes, if present, require two digits in 00–59. English locales map “noon” to `12 pm` and “midnight” to `12 am`. Numeric and time range checks apply after normalization.
+
+DTMF input is a separate input channel. `dtmf_pattern` validates keypad digits captured for an entity; it does not loosen that entity's speech validation. Edge `expressions.dtmf` entries match keypad sequences exactly after trimming transport framing, and never count as spoken words. Both entity validation and the selected edge's guards must pass before captured values are committed.
+
+`requires_confirmation: true` marks an edge as requiring a fresh, explicit affirmative caller input before its associated action may dispatch. A prediction, retained “yes”, or unrelated keypad/speech event is not consent. Consent is bound to the current values of the entities required by that action and is cleared whenever one of those values changes or is recollected. Without fresh consent, the transition is ineligible and no action is dispatched. Graphs that omit the member behave as `false`.
+
 ---
+
+An edge can list declared entity names in `clear_entities`. On commit, remove those values before writing fresh captures. An unsuccessful candidate must not change session state. The compiler and runtime reject undeclared names on both capture and clear lists.
 
 ## 6. Runtime Architecture
 

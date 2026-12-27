@@ -48,8 +48,16 @@ int esl_format_sendmsg(const char *uuid, const char *app_name, const char *app_a
     return 0;
 }
 
-int esl_gclu_handle_event(gclu_engine_t *engine, gclu_session_t **io_session, const gclu_resolver_config_t *resolver_cfg,
-                          const esl_parsed_event_t *evt, const esl_gclu_transport_t *transport, void *esl_conn) {
+static int payload_framed(const char *p, size_t cap) {
+    const char *end = (const char *)memchr(p, '\0', cap);
+    if (!end || p[0] != '{') return 0;
+    while (end > p && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n')) --end;
+    return end > p && end[-1] == '}';
+}
+
+int esl_gclu_handle_event_with_actions(gclu_engine_t *engine, gclu_session_t **io_session, const gclu_resolver_config_t *resolver_cfg,
+                          const esl_parsed_event_t *evt, const esl_gclu_transport_t *transport, void *esl_conn,
+                          const esl_gclu_action_hooks_t *action_hooks) {
     if (!engine || !io_session || !evt || !transport || !transport->send_esl_command) return -1;
 
     gclu_turn_result_t res;
@@ -82,15 +90,26 @@ int esl_gclu_handle_event(gclu_engine_t *engine, gclu_session_t **io_session, co
         transport->send_esl_command(esl_conn, cmd);
     }
     if (res.outcome == GCLU_OUTCOME_ACTION) {
-        if (gclu_session_action_result(*io_session, 1, "{\"status\":\"confirmed\"}", &res) == 0) {
-            if (res.response_text && res.response_text[0]) {
-                esl_format_sendmsg(evt->unique_id, "speak", res.response_text, cmd, sizeof(cmd));
-                transport->send_esl_command(esl_conn, cmd);
-            }
+        char payload[1024] = {0};
+        int dispatched = res.action_id && action_hooks && action_hooks->dispatch_action &&
+            action_hooks->dispatch_action(esl_conn, res.action_id, payload, sizeof(payload)) == 0;
+        int terminated = memchr(payload, '\0', sizeof(payload)) != NULL;
+        payload[sizeof(payload) - 1] = '\0';
+        dispatched = dispatched && terminated && payload_framed(payload, sizeof(payload));
+        if (!dispatched) snprintf(payload, sizeof(payload), "{\"status\":\"error\",\"reason\":\"dispatch_failed\"}");
+        if (gclu_session_action_result(*io_session, dispatched, payload, &res) != 0) return -1;
+        if (res.response_text && res.response_text[0]) {
+            esl_format_sendmsg(evt->unique_id, "speak", res.response_text, cmd, sizeof(cmd));
+            transport->send_esl_command(esl_conn, cmd);
         }
     } else if (res.outcome == GCLU_OUTCOME_TRANSFER && res.transfer_target) {
         esl_format_sendmsg(evt->unique_id, "transfer", res.transfer_target, cmd, sizeof(cmd));
         transport->send_esl_command(esl_conn, cmd);
     }
     return 0;
+}
+
+int esl_gclu_handle_event(gclu_engine_t *engine, gclu_session_t **io_session, const gclu_resolver_config_t *resolver_cfg,
+                          const esl_parsed_event_t *evt, const esl_gclu_transport_t *transport, void *esl_conn) {
+    return esl_gclu_handle_event_with_actions(engine, io_session, resolver_cfg, evt, transport, esl_conn, NULL);
 }

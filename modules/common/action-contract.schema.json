@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gclu.dev/schema/v1/action-contract.schema.json",
+  "title": "GCLU Action Contract",
+  "description": "Versioned request, result, error, and retry messages for an action invocation.",
+  "$defs": {
+    "identity": {
+      "type": "object",
+      "required": ["tenant_id", "graph_id", "revision", "operation_id"],
+      "properties": {
+        "tenant_id": { "$ref": "#/$defs/nonEmpty" },
+        "graph_id": { "$ref": "#/$defs/nonEmpty" },
+        "revision": { "$ref": "#/$defs/nonEmpty" },
+        "operation_id": { "$ref": "#/$defs/nonEmpty", "description": "Stable idempotency and reconciliation key for this logical operation." }
+      },
+      "additionalProperties": false
+    },
+    "nonEmpty": { "type": "string", "minLength": 1, "pattern": ".*\\S.*" },
+    "base": {
+      "type": "object",
+      "required": ["contract_version", "message_type", "tenant_id", "graph_id", "revision", "operation_id", "correlation_id"],
+      "properties": {
+        "contract_version": { "const": "1.0" },
+        "message_type": { "type": "string", "enum": ["request", "result", "error", "retry"] },
+        "tenant_id": { "$ref": "#/$defs/nonEmpty" },
+        "graph_id": { "$ref": "#/$defs/nonEmpty" },
+        "revision": { "$ref": "#/$defs/nonEmpty" },
+        "operation_id": { "$ref": "#/$defs/nonEmpty" },
+        "correlation_id": { "$ref": "#/$defs/nonEmpty" }
+      }
+    },
+    "request": {
+      "allOf": [
+        { "$ref": "#/$defs/base" },
+        { "type": "object", "properties": { "message_type": { "const": "request" } } }
+      ],
+      "required": ["action_id", "authority", "deadline", "inputs", "input_validation"],
+      "properties": {
+        "action_id": { "$ref": "#/$defs/nonEmpty" },
+        "authority": {
+          "type": "object", "required": ["mode", "decision"],
+          "properties": {
+            "mode": { "enum": ["read", "write"] },
+            "decision": { "enum": ["allowed", "denied"] },
+            "policy_id": { "$ref": "#/$defs/nonEmpty" }
+          }, "additionalProperties": false
+        },
+        "deadline": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$" },
+        "inputs": { "type": "object", "description": "Normalized entity values after action input validation." },
+        "input_validation": { "const": "validated" }
+      }, "unevaluatedProperties": false
+    },
+    "result": {
+      "allOf": [
+        { "$ref": "#/$defs/base" },
+        { "type": "object", "properties": { "message_type": { "const": "result" } } },
+        { "if": { "properties": { "outcome": { "const": "confirmed" } }, "required": ["outcome"] }, "then": { "required": ["outputs"] } },
+        { "if": { "properties": { "outcome": { "enum": ["pending", "rejected", "unknown"] } }, "required": ["outcome"] }, "then": { "not": { "required": ["outputs"] } } }
+      ],
+      "required": ["outcome"],
+      "properties": {
+        "outcome": { "enum": ["pending", "confirmed", "rejected", "unknown"] },
+        "outputs": { "type": "object", "description": "Validated business output; permitted only with confirmed outcome." },
+        "backend_reference": { "$ref": "#/$defs/nonEmpty" },
+        "reason": { "$ref": "#/$defs/nonEmpty" }
+      },
+      "unevaluatedProperties": false
+    },
+    "error": {
+      "allOf": [
+        { "$ref": "#/$defs/base" },
+        { "type": "object", "properties": { "message_type": { "const": "error" } } }
+      ],
+      "required": ["code", "category", "retryable"],
+      "properties": {
+        "code": { "$ref": "#/$defs/nonEmpty" },
+        "category": { "enum": ["validation", "denied", "transport", "timeout", "backend", "protocol"] },
+        "retryable": { "type": "boolean" },
+        "message": { "type": "string" },
+        "outcome": { "enum": ["rejected", "unknown"] }
+      }, "unevaluatedProperties": false
+    },
+    "retry": {
+      "allOf": [
+        { "$ref": "#/$defs/base" },
+        { "type": "object", "properties": { "message_type": { "const": "retry" } } }
+      ],
+      "required": ["attempt", "max_attempts", "retryable", "next_delay_ms", "same_operation_id"],
+      "properties": {
+        "attempt": { "type": "integer", "minimum": 1 },
+        "max_attempts": { "type": "integer", "minimum": 1 },
+        "retryable": { "const": true },
+        "next_delay_ms": { "type": "integer", "minimum": 0 },
+        "same_operation_id": { "const": true },
+        "deadline": { "type": "string", "format": "date-time", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$" }
+      },
+      "unevaluatedProperties": false
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/result" },
+    { "$ref": "#/$defs/error" },
+    { "$ref": "#/$defs/retry" }
+  ]
+}

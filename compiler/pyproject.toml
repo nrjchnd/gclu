@@ -20,5 +20,11 @@ dependencies = [
 [project.scripts]
 gclu = "gclu_compiler.cli:app"
 
+[tool.setuptools]
+include-package-data = true
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+gclu_compiler = ["schema/*.json"]

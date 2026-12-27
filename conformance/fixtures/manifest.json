@@ -1,0 +1,21 @@
+{
+  "required_counts": {
+    "golden": 9,
+    "negative": 3,
+    "cases": 12
+  },
+  "fixtures": {
+    "booking-intent-boundary": {"category": "golden", "file": "booking-intent-boundary.json", "turns": 3},
+    "booking-phrase": {"category": "golden", "file": "booking-phrase.json", "turns": 4},
+    "booking-successful-replacement": {"category": "golden", "file": "booking-successful-replacement.json", "turns": 8},
+    "booking-time-controls": {"category": "golden", "file": "booking-time-controls.json", "turns": 8},
+    "booking-time-validation": {"category": "golden", "file": "booking-time-validation.json", "turns": 6},
+    "order-status-lookup": {"category": "golden", "file": "order-status-lookup.json", "turns": 3},
+    "restaurant-disambiguation": {"category": "golden", "file": "restaurant-disambiguation.json", "turns": 5},
+    "restaurant-recovery-escalation": {"category": "golden", "file": "restaurant-recovery-escalation.json", "turns": 5},
+    "revision-pinning": {"category": "golden", "file": "revision-pinning.json", "turns": 1},
+    "reject_bad_sha256": {"category": "negative", "file": "security-and-boundary.json", "type": "bad_sha256"},
+    "reject_malformed_json": {"category": "negative", "file": "security-and-boundary.json", "type": "malformed_json"},
+    "reject_unknown_tenant": {"category": "negative", "file": "security-and-boundary.json", "type": "unknown_tenant"}
+  }
+}

@@ -1,6 +1,6 @@
 #include "gclu_core.h"
 #include "gclu_resolver.h"
-#include <assert.h>
+#include "../../core/tests/check.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -25,7 +25,7 @@ int main(void) {
     cfg_path = "janus_routes.json";
 #endif
     FILE *fp = fopen(cfg_path, "wb");
-    assert(fp != NULL);
+    GCLU_CHECK(fp != NULL);
     fprintf(fp, "{\"routes\":{\"demo-bistro\":\"%s/restaurant-booking.gclu.json\"}}", GCLU_EXAMPLES_DIR);
     fclose(fp);
 
@@ -35,13 +35,13 @@ int main(void) {
     janus_gclu_bus_t bus = { on_janus_push, on_janus_notify };
 
     gclu_session_t *s = NULL;
-    assert(janus_gclu_on_session_start(eng, &rcfg, &attrs, &bus, NULL, &s) == 0);
-    assert(s != NULL);
+    GCLU_CHECK(janus_gclu_on_session_start(eng, &rcfg, &attrs, &bus, NULL, &s) == 0);
+    GCLU_CHECK(s != NULL);
 
     char dc[512];
-    assert(janus_gclu_on_datachannel(s, GCLU_INPUT_SPEECH, "book a table", &bus, NULL, "janus-1", dc, sizeof(dc)) == 0);
-    assert(strstr(dc, "\"node\":\"n_collect_party_size\"") != NULL);
-    assert(janus_bus_events == 4);
+    GCLU_CHECK(janus_gclu_on_datachannel(s, GCLU_INPUT_SPEECH, "book a table", &bus, NULL, "janus-1", dc, sizeof(dc)) == 0);
+    GCLU_CHECK(strstr(dc, "\"node\":\"n_collect_party_size\"") != NULL);
+    GCLU_CHECK(janus_bus_events == 4);
 
     gclu_session_end(s);
     gclu_engine_destroy(eng);

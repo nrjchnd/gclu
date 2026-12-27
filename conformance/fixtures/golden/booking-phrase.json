@@ -1,0 +1,45 @@
+{
+  "fixture_id": "booking-phrase",
+  "description": "Requires whole token matches for booking synonyms while accepting punctuation around a complete booking phrase.",
+  "graph_file": "modules/examples/restaurant-booking.gclu.json",
+  "tenant_id": "demo-bistro",
+  "graph_id": "restaurant-booking",
+  "verify_sha256": true,
+  "turns": [
+    {
+      "kind": "event",
+      "input": "session.start",
+      "expect_node": "n_greet",
+      "expect_outcome": "continue",
+      "expect_response_contains": "Welcome to Demo Bistro",
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "comfortable",
+      "expect_node": "n_greet",
+      "expect_outcome": "continue",
+      "expect_response_contains": "Welcome to Demo Bistro",
+      "expect_entities": { "party_size": null, "reservation_time": null },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "tablecloth",
+      "expect_node": "n_greet",
+      "expect_outcome": "continue",
+      "expect_response_contains": "Welcome to Demo Bistro",
+      "expect_entities": { "party_size": null, "reservation_time": null },
+      "expect_action_count": 0
+    },
+    {
+      "kind": "speech",
+      "input": "book, a table!",
+      "expect_node": "n_collect_party_size",
+      "expect_outcome": "continue",
+      "expect_response_contains": "How many guests",
+      "expect_entities": { "party_size": null, "reservation_time": null },
+      "expect_action_count": 0
+    }
+  ]
+}

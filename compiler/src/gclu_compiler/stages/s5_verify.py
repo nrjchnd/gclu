@@ -6,8 +6,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional, Tuple
 import json
-import networkx as nx
 from ..models.graph_ir import CompiledGraphIR, validate_against_schema
+from .guards import validate_graph_guards
+from gclu_runtime import TurnResult, load_core_lib
 
 
 @dataclass
@@ -27,95 +28,216 @@ def verify_graph_static(graph: CompiledGraphIR) -> VerificationReport:
     except Exception as exc:
         errors.append(f"Schema validation failed: {exc}")
 
+    errors.extend(validate_graph_guards(graph))
+
     if graph.entry_node not in graph.nodes:
         errors.append(f"Missing entry_node '{graph.entry_node}'")
         return VerificationReport(passed=False, errors=errors, warnings=warnings)
 
-    g = nx.DiGraph()
-    for nid in graph.nodes:
-        g.add_node(nid)
+    adjacency = {nid: [] for nid in graph.nodes}
+    reverse = {nid: [] for nid in graph.nodes}
+    edge_by_pair: dict[tuple[str, str], list] = {}
     for edge in graph.edges:
+        for name in edge.extract_entities + edge.clear_entities:
+            if name not in graph.entities:
+                errors.append(f"Edge '{edge.id}' references unknown entity '{name}'")
         if edge.from_node not in graph.nodes:
             errors.append(f"Edge '{edge.id}' references unknown source node '{edge.from_node}'")
         if edge.to_node not in graph.nodes:
             errors.append(f"Edge '{edge.id}' references unknown target node '{edge.to_node}'")
         if edge.from_node in graph.nodes and edge.to_node in graph.nodes:
-            g.add_edge(edge.from_node, edge.to_node, id=edge.id)
+            adjacency[edge.from_node].append(edge.to_node)
+            reverse[edge.to_node].append(edge.from_node)
+            edge_by_pair.setdefault((edge.from_node, edge.to_node), []).append(edge)
 
     for nid, node in graph.nodes.items():
         if node.action_id and node.action_id not in graph.actions:
             errors.append(f"Node '{nid}' references unknown action '{node.action_id}'")
 
-    reachable = nx.descendants(g, graph.entry_node) | {graph.entry_node}
+    # Subgraph calls participate in reachability and cycle analysis even when
+    # they are not ordinary user edges. Track them separately so the SCC pass
+    # can recognize automatic recursion without treating implicit transitions
+    # as missing (and therefore non-automatic) edges.
+    implicit_transitions: set[tuple[str, str]] = set()
+    for nid, node in graph.nodes.items():
+        if node.kind == "subgraph":
+            if not node.subgraph_id or node.subgraph_id not in graph.nodes:
+                errors.append(f"Node '{nid}' references unknown subgraph '{node.subgraph_id}'")
+            else:
+                if node.subgraph_id not in adjacency[nid]:
+                    adjacency[nid].append(node.subgraph_id)
+                    reverse[node.subgraph_id].append(nid)
+                implicit_transitions.add((nid, node.subgraph_id))
+
+    reachable = {graph.entry_node}
+    pending = [graph.entry_node]
+    while pending:
+        current = pending.pop()
+        for target in adjacency[current]:
+            if target not in reachable:
+                reachable.add(target)
+                pending.append(target)
     for nid, node in graph.nodes.items():
         if nid not in reachable and node.kind != "recovery":
             errors.append(f"Unreachable node '{nid}' from entry '{graph.entry_node}'")
 
-    # Check cycles without bounded retry/guard
-    for cycle in nx.simple_cycles(g):
-        if len(cycle) == 1 and graph.nodes[cycle[0]].max_retries <= 0:
-            errors.append(f"Unbounded self-loop at '{cycle[0]}' with max_retries <= 0")
-        elif len(cycle) > 1:
-            warnings.append(f"Cycle detected across nodes {cycle}; verify retry limits")
+    # Kosaraju SCC is linear in nodes and edges and emits at most one bounded
+    # diagnostic per component (simple-cycle enumeration can be exponential).
+    seen: set[str] = set()
+    order: list[str] = []
+    for start in graph.nodes:
+        if start in seen:
+            continue
+        seen.add(start)
+        stack = [(start, iter(adjacency[start]))]
+        while stack:
+            node_id, targets = stack[-1]
+            target = next(targets, None)
+            if target is None:
+                stack.pop()
+                order.append(node_id)
+                continue
+            if target not in seen:
+                seen.add(target)
+                stack.append((target, iter(adjacency[target])))
+    assigned: set[str] = set()
+    for start in reversed(order):
+        if start in assigned:
+            continue
+        component: list[str] = []
+        stack = [start]
+        assigned.add(start)
+        while stack:
+            node_id = stack.pop()
+            component.append(node_id)
+            for source in reverse[node_id]:
+                if source not in assigned:
+                    assigned.add(source)
+                    stack.append(source)
+        cyclic = len(component) > 1 or start in adjacency[start]
+        if not cyclic:
+            continue
+        members = set(component)
+        automatic = True
+        for source in component:
+            for target in adjacency[source]:
+                if target in members:
+                    edges = edge_by_pair.get((source, target), [])
+                    if (source, target) not in implicit_transitions and (
+                        not edges or any(
+                            e.expressions.exact or e.expressions.synonyms or e.expressions.patterns
+                            or e.expressions.dtmf or e.guards
+                            for e in edges
+                        )
+                    ):
+                        automatic = False
+        label = ", ".join(sorted(component)[:8])
+        if len(component) > 8:
+            label += f", … ({len(component)} nodes)"
+        if automatic:
+            if len(component) == 1 and graph.nodes[start].max_retries <= 0:
+                errors.append(f"Unbounded self-loop at '{start}' with max_retries <= 0")
+            else:
+                errors.append(f"Unbounded automatic cycle across nodes [{label}]")
+        else:
+            warnings.append(f"Cycle detected across nodes [{label}]; verify retry limits")
 
     has_terminal = any(n.kind == "terminal" for n in graph.nodes.values())
     if not has_terminal:
         errors.append("Graph has no terminal node")
 
+    # A terminal node or successful transfer action is a valid completion.
+    can_finish = {nid for nid, node in graph.nodes.items() if node.kind in ("terminal", "recovery")}
+    can_finish.update(
+        nid for nid, node in graph.nodes.items()
+        if node.action_id in graph.actions and graph.actions[node.action_id].type == "transfer"
+    )
+    pending = list(can_finish)
+    while pending:
+        target = pending.pop()
+        for source in reverse[target]:
+            if source not in can_finish:
+                can_finish.add(source)
+                pending.append(source)
+    for nid in sorted(reachable - can_finish):
+        if graph.nodes[nid].kind != "recovery":
+            errors.append(f"Node '{nid}' has no path to terminal or transfer completion")
+
+    # There can be one implicit (empty-expression) fallback transition per node.
+    fallback_edges: dict[str, list] = {}
+    for edge in graph.edges:
+        if not (edge.expressions.exact or edge.expressions.synonyms or edge.expressions.patterns or edge.expressions.dtmf or edge.guards):
+            fallback_edges.setdefault(edge.from_node, []).append(edge)
+    for nid, fallbacks in fallback_edges.items():
+        if len(fallbacks) > 1:
+            errors.append(f"Node '{nid}' has multiple fallback edges: {', '.join(e.id for e in fallbacks[:8])}")
+
     has_recovery = any(n.kind == "recovery" for n in graph.nodes.values())
     if not has_recovery:
         warnings.append("Graph has no recovery node")
 
-    # P8-10: Detect overlapping exact/dtmf rules across outgoing edges of the same node
-    seen_exact: dict[tuple[str, int, str], str] = {}
-    seen_dtmf: dict[tuple[str, int, str], str] = {}
+    # Speech exacts are whole-utterance matches; synonyms are normalized phrase
+    # containment matches. Keep these normalizers in step with engine.cpp.
+    def norm_text(value: str) -> str:
+        return " ".join(value.lower().split())
+
+    def norm_match(value: str) -> str:
+        # The engine maps punctuation to spaces and keeps alphanumerics.
+        import re
+        return " ".join(re.sub(r"[^a-z0-9\s]", " ", value.lower()).split())
+
+    def contains_phrase(text: str, phrase: str) -> bool:
+        return bool(phrase) and f" {phrase} " in f" {text} "
+
+    grouped: dict[tuple[str, int], list] = {}
     for edge in graph.edges:
-        for ex in edge.expressions.exact:
-            key = (edge.from_node, edge.priority, ex.strip().lower())
-            if key in seen_exact:
-                errors.append(
-                    f"Ambiguous exact expression '{ex}' at node '{edge.from_node}' "
-                    f"between edges '{seen_exact[key]}' and '{edge.id}'"
-                )
-            else:
-                seen_exact[key] = edge.id
-        for d in edge.expressions.dtmf:
-            key = (edge.from_node, edge.priority, d.strip())
-            if key in seen_dtmf:
-                errors.append(
-                    f"Ambiguous DTMF '{d}' at node '{edge.from_node}' "
-                    f"between edges '{seen_dtmf[key]}' and '{edge.id}'"
-                )
-            else:
-                seen_dtmf[key] = edge.id
+        grouped.setdefault((edge.from_node, edge.priority), []).append(edge)
+
+    for (node_id, _priority), edges in grouped.items():
+        for i, left in enumerate(edges):
+            for right in edges[i + 1:]:
+                # Existing exact collision wording is relied on by callers/tests.
+                for ex_left in left.expressions.exact:
+                    for ex_right in right.expressions.exact:
+                        if norm_text(ex_left) == norm_text(ex_right):
+                            errors.append(
+                                f"Ambiguous exact expression '{ex_right}' at node '{node_id}' "
+                                f"between edges '{left.id}' and '{right.id}'"
+                            )
+                left_syn = [norm_match(s) for s in left.expressions.synonyms if norm_match(s)]
+                right_syn = [norm_match(s) for s in right.expressions.synonyms if norm_match(s)]
+                for syn_left in left_syn:
+                    for syn_right in right_syn:
+                        if contains_phrase(syn_left, syn_right) or contains_phrase(syn_right, syn_left):
+                            errors.append(
+                                f"Ambiguous synonym expression '{syn_right}' at node '{node_id}' "
+                                f"between edges '{left.id}' and '{right.id}'"
+                            )
+                for exact_edge, synonym_edge in ((left, right), (right, left)):
+                    for ex in exact_edge.expressions.exact:
+                        normalized_exact = norm_match(ex)
+                        for syn in synonym_edge.expressions.synonyms:
+                            normalized_syn = norm_match(syn)
+                            if contains_phrase(normalized_exact, normalized_syn):
+                                errors.append(
+                                    f"Ambiguous exact/synonym expression '{ex}' at node '{node_id}' "
+                                    f"between edges '{left.id}' and '{right.id}'"
+                                )
+                # DTMF input is trimmed, but otherwise compared literally.
+                for d_left in left.expressions.dtmf:
+                    for d_right in right.expressions.dtmf:
+                        if d_left.strip() == d_right.strip():
+                            errors.append(
+                                f"Ambiguous DTMF '{d_right}' at node '{node_id}' "
+                                f"between edges '{left.id}' and '{right.id}'"
+                            )
+                if left.expressions.patterns or right.expressions.patterns:
+                    warnings.append(
+                        f"Pattern overlap at node '{node_id}' between edges '{left.id}' and '{right.id}' "
+                        "cannot be determined statically"
+                    )
 
     return VerificationReport(passed=len(errors) == 0, errors=errors, warnings=warnings)
-
-
-class _TurnResult(ctypes.Structure):
-    _fields_ = [
-        ("outcome", ctypes.c_int),
-        ("current_node_id", ctypes.c_char_p),
-        ("response_text", ctypes.c_char_p),
-        ("audio_ref", ctypes.c_char_p),
-        ("action_id", ctypes.c_char_p),
-        ("transfer_target", ctypes.c_char_p),
-        ("barge_in", ctypes.c_int),
-        ("used_jepa_fallback", ctypes.c_int),
-    ]
-
-
-def find_libgclu_core() -> Optional[Path]:
-    root = Path(__file__).resolve().parents[4]
-    candidates = [
-        root / "modules" / "core" / "build" / "gclu_core.dll",
-        root / "modules" / "core" / "build" / "libgclu_core.so",
-        root / "modules" / "core" / "build" / "libgclu_core.dylib",
-    ]
-    for c in candidates:
-        if c.exists():
-            return c
-    return None
 
 
 def simulate_with_core(
@@ -126,23 +248,7 @@ def simulate_with_core(
     lib_path: Optional[Path] = None,
 ) -> List[Tuple[int, str]]:
     """Simulate a conversation using libgclu_core shared library via ctypes."""
-    lib_file = lib_path or find_libgclu_core()
-    if lib_file is None or not lib_file.exists():
-        raise FileNotFoundError("libgclu_core shared library not found; build modules/core first")
-
-    lib = ctypes.CDLL(str(lib_file))
-    lib.gclu_engine_create.argtypes = [ctypes.c_void_p]
-    lib.gclu_engine_create.restype = ctypes.c_void_p
-    lib.gclu_engine_load_graph_file.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
-    lib.gclu_engine_load_graph_file.restype = ctypes.c_int
-    lib.gclu_engine_destroy.argtypes = [ctypes.c_void_p]
-    lib.gclu_session_start.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
-    lib.gclu_session_start.restype = ctypes.c_void_p
-    lib.gclu_session_step.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p, ctypes.POINTER(_TurnResult)]
-    lib.gclu_session_step.restype = ctypes.c_int
-    lib.gclu_session_action_result.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p, ctypes.POINTER(_TurnResult)]
-    lib.gclu_session_action_result.restype = ctypes.c_int
-    lib.gclu_session_end.argtypes = [ctypes.c_void_p]
+    lib = load_core_lib(lib_path)
 
     with tempfile.NamedTemporaryFile("w", suffix=".gclu.json", delete=False, encoding="utf-8") as tmp:
         tmp.write(json.dumps(graph.to_package_dict(), indent=2))
@@ -164,7 +270,7 @@ def simulate_with_core(
             raise RuntimeError("Failed to start simulation session")
 
         trace: List[Tuple[int, str]] = []
-        res = _TurnResult()
+        res = TurnResult()
         try:
             for kind, text in turns:
                 rc = lib.gclu_session_step(sess, kind, text.encode("utf-8"), ctypes.byref(res))

@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "contract": "modules/common/action-contract.schema.json",
+  "valid": [
+    { "id": "validated_read_request", "message": { "contract_version": "1.0", "message_type": "request", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-001", "correlation_id": "call-9", "action_id": "lookup", "authority": { "mode": "read", "decision": "allowed", "policy_id": "orders-read" }, "deadline": "2030-03-01T12:00:10Z", "inputs": { "order_id": "A-42" }, "input_validation": "validated" } },
+    { "id": "confirmed_result", "message": { "contract_version": "1.0", "message_type": "result", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-001", "correlation_id": "call-9", "outcome": "confirmed", "outputs": { "status": "shipped" }, "backend_reference": "order-A-42" } },
+    { "id": "pending_result", "message": { "contract_version": "1.0", "message_type": "result", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-002", "correlation_id": "call-9", "outcome": "pending" } },
+    { "id": "unknown_write_result", "message": { "contract_version": "1.0", "message_type": "result", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-003", "correlation_id": "call-9", "outcome": "unknown", "reason": "reply_lost" } },
+    { "id": "denied_error", "message": { "contract_version": "1.0", "message_type": "error", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-004", "correlation_id": "call-9", "code": "write_not_permitted", "category": "denied", "retryable": false, "outcome": "rejected" } },
+    { "id": "bounded_retry", "message": { "contract_version": "1.0", "message_type": "retry", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-001", "correlation_id": "call-9", "attempt": 2, "max_attempts": 3, "retryable": true, "next_delay_ms": 250, "same_operation_id": true, "deadline": "2030-03-01T12:00:10Z" } }
+  ],
+  "invalid": [
+    { "id": "missing_revision", "message": { "contract_version": "1.0", "message_type": "request", "tenant_id": "tenant-a", "graph_id": "orders", "operation_id": "op-1", "correlation_id": "call-9", "action_id": "lookup", "authority": { "mode": "read", "decision": "allowed" }, "deadline": "2030-03-01T12:00:10Z", "inputs": {}, "input_validation": "validated" } },
+    { "id": "unvalidated_inputs", "message": { "contract_version": "1.0", "message_type": "request", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-1", "correlation_id": "call-9", "action_id": "lookup", "authority": { "mode": "read", "decision": "allowed" }, "deadline": "2030-03-01T12:00:10Z", "inputs": {}, "input_validation": "unchecked" } },
+    { "id": "confirmed_without_outputs", "message": { "contract_version": "1.0", "message_type": "result", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-1", "correlation_id": "call-9", "outcome": "confirmed" } },
+    { "id": "pending_with_success_outputs", "message": { "contract_version": "1.0", "message_type": "result", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-1", "correlation_id": "call-9", "outcome": "pending", "outputs": { "status": "shipped" } } },
+    { "id": "retry_changes_operation_id", "message": { "contract_version": "1.0", "message_type": "retry", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-new", "correlation_id": "call-9", "attempt": 2, "max_attempts": 3, "retryable": true, "next_delay_ms": 250, "same_operation_id": false } },
+    { "id": "unsupported_version", "message": { "contract_version": "2.0", "message_type": "error", "tenant_id": "tenant-a", "graph_id": "orders", "revision": "r7", "operation_id": "op-1", "correlation_id": "call-9", "code": "x", "category": "backend", "retryable": false } }
+  ]
+}

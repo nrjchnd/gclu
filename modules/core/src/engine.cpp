@@ -1,17 +1,24 @@
 #include "gclu_core.h"
 #include "json.hpp"
 #include "sha256.hpp"
+#include "guards.hpp"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <fstream>
+#include <iomanip>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <regex>
 #include <sstream>
+#include <set>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #if defined(_WIN32)
@@ -31,6 +38,11 @@ namespace {
 
 struct EntityDef {
     std::string type;
+    bool english = false;
+    bool has_minimum = false;
+    bool has_maximum = false;
+    double minimum = 0;
+    double maximum = 0;
     std::string pattern;
     std::string dtmf_pattern;
     std::vector<std::string> values;
@@ -71,6 +83,7 @@ struct EdgeDef {
     std::vector<std::regex> compiled_patterns;
     std::vector<std::string> dtmf;
     std::vector<std::string> extract_entities;
+    std::vector<std::string> clear_entities;
     std::vector<std::string> guards;
     bool requires_confirmation = false;
 };
@@ -114,6 +127,29 @@ std::string normalise_text(const std::string &s) {
     }
     if (!out.empty() && out.back() == ' ') out.pop_back();
     return out;
+}
+
+std::string normalise_match_text(const std::string &s) {
+    std::string out;
+    bool prev_space = true;
+    for (unsigned char c : s) {
+        if (c >= 128 || std::isalnum(c)) {
+            out.push_back(static_cast<char>(std::tolower(c)));
+            prev_space = false;
+        } else if (!prev_space) {
+            out.push_back(' ');
+            prev_space = true;
+        }
+    }
+    if (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+
+bool contains_phrase(const std::string &text, const std::string &phrase) {
+    const std::string nt = normalise_match_text(text);
+    const std::string np = normalise_match_text(phrase);
+    if (np.empty()) return false;
+    return (" " + nt + " ").find(" " + np + " ") != std::string::npos;
 }
 
 std::string normalise_spoken_numbers(const std::string &norm) {
@@ -161,6 +197,20 @@ bool parse_graph(const std::string &raw, const std::string &digest, std::shared_
         for (const auto &[k, v] : ents->as_object()) {
             EntityDef ed;
             ed.type = v.get_string("type");
+            const auto locale = normalise_text(v.get_string("locale", root.get_string("locale", "en-AU")));
+            ed.english = locale == "en" || locale.rfind("en-", 0) == 0;
+            const auto *minv = v.get("minimum");
+            const auto *maxv = v.get("maximum");
+            if (minv || maxv) {
+                if (ed.type != "integer" && ed.type != "number") return false;
+                if ((minv && !minv->is_number()) || (maxv && !maxv->is_number())) return false;
+                ed.has_minimum = minv != nullptr;
+                ed.has_maximum = maxv != nullptr;
+                if (minv) ed.minimum = std::get<double>(minv->data);
+                if (maxv) ed.maximum = std::get<double>(maxv->data);
+                if ((ed.type == "integer" && ((minv && std::floor(ed.minimum) != ed.minimum) || (maxv && std::floor(ed.maximum) != ed.maximum))) ||
+                    (ed.has_minimum && ed.has_maximum && ed.minimum > ed.maximum)) return false;
+            }
             ed.pattern = v.get_string("pattern");
             ed.dtmf_pattern = v.get_string("dtmf_pattern");
             ed.values = read_string_array(v.get("values"));
@@ -190,6 +240,12 @@ bool parse_graph(const std::string &raw, const std::string &digest, std::shared_
             ad.timeout_ms = v.get_int("timeout_ms", 2000);
             ad.max_retries = v.get_int("max_retries", 1);
             g->actions[k] = std::move(ad);
+        }
+    }
+    for (const auto &[id, action] : g->actions) {
+        (void)id;
+        for (const auto &name : action.required_entities) {
+            if (g->entities.find(name) == g->entities.end()) return false;
         }
     }
 
@@ -241,9 +297,31 @@ bool parse_graph(const std::string &raw, const std::string &digest, std::shared_
             ed.dtmf = read_string_array(expr->get("dtmf"));
         }
         ed.extract_entities = read_string_array(ev.get("extract_entities"));
-        ed.guards = read_string_array(ev.get("guards"));
-        ed.requires_confirmation = ev.get_bool("requires_confirmation", false);
+        ed.clear_entities = read_string_array(ev.get("clear_entities"));
+        for (const auto &name : ed.clear_entities) {
+            if (!g->entities.count(name)) return false;
+        }
+        for (const auto &name : ed.extract_entities) {
+            if (!g->entities.count(name)) return false;
+        }
+        if (const auto *guards = ev.get("guards")) {
+            if (!guards->is_array()) return false;
+            for (const auto &guard : guards->as_array()) if (!guard.is_string()) return false;
+            ed.guards = read_string_array(guards);
+        }
+        if (const auto *confirmation = ev.get("requires_confirmation")) {
+            if (!confirmation->is_bool()) return false;
+            ed.requires_confirmation = confirmation->as_bool();
+        }
         g->edges.push_back(std::move(ed));
+    }
+
+    std::set<std::string> entity_names;
+    for (const auto &[name, def] : g->entities) { (void)def; entity_names.insert(name); }
+    for (const auto &edge : g->edges) for (const auto &guard : edge.guards) {
+        gclu_guard::Error error;
+        gclu_guard::Parser parser(guard, entity_names, error);
+        if (!parser.valid()) return false;
     }
 
     std::stable_sort(g->edges.begin(), g->edges.end(), [](const EdgeDef &a, const EdgeDef &b) {
@@ -270,6 +348,7 @@ struct gclu_session {
     std::string call_id;
     std::string current_node_id;
     std::unordered_map<std::string, std::string> entities;
+    std::unordered_set<std::string> fresh_entities;
     std::unordered_map<std::string, std::string> action_fields;
     std::unordered_map<std::string, int> node_retries;
     std::vector<std::string> subgraph_stack;
@@ -305,52 +384,89 @@ struct gclu_session {
         return out;
     }
 
-    bool eval_guard_atom(const std::string &atom) const {
-        std::string g = trim(atom);
-        if (g.rfind("entity_present('", 0) == 0 && g.size() > 18 && g.substr(g.size() - 2) == "')") {
-            std::string ename = g.substr(16, g.size() - 18);
-            return entities.find(ename) != entities.end();
-        }
-        if (g == "action_success == true") return has_action_result && last_action_success;
-        if (g == "action_success == false") return has_action_result && !last_action_success;
+    bool eval_guard(const std::string &guard) const {
+        if (guard.empty()) return true;
+        std::set<std::string> names;
+        for (const auto &[name, def] : graph->entities) { (void)def; names.insert(name); }
+        gclu_guard::Error error;
+        gclu_guard::Parser parser(guard, names, error);
+        if (!parser.valid()) return false;
+        auto resolve = [&](const std::string &name) {
+            if (name == "action_success") return has_action_result ? gclu_guard::Value::boolean_value(last_action_success) : gclu_guard::Value{};
+            auto it = entities.find(name);
+            if (it == entities.end()) return gclu_guard::Value{};
+            auto def = graph->entities.find(name);
+            if (def != graph->entities.end() && (def->second.type == "integer" || def->second.type == "number")) {
+                char *end = nullptr; double n = std::strtod(it->second.c_str(), &end);
+                if (!end || end == it->second.c_str() || *end || !std::isfinite(n)) return gclu_guard::Value{};
+                return gclu_guard::Value::number_value(n);
+            }
+            if (def != graph->entities.end() && def->second.type == "boolean") {
+                if (it->second == "true") return gclu_guard::Value::boolean_value(true);
+                if (it->second == "false") return gclu_guard::Value::boolean_value(false);
+                return gclu_guard::Value{};
+            }
+            return gclu_guard::Value::string_value(it->second);
+        };
+        auto present = [&](const std::string &name, bool fresh) {
+            auto it = entities.find(name);
+            return it != entities.end() && (!fresh || fresh_entities.count(name) != 0);
+        };
+        return parser.evaluate(resolve, present);
+    }
 
-        const char *ops[] = {"==", "!=", ">=", "<=", ">", "<"};
-        for (const char *op : ops) {
-            auto pos = g.find(op);
-            if (pos != std::string::npos) {
-                std::string lhs = trim(g.substr(0, pos));
-                std::string rhs = trim(g.substr(pos + std::char_traits<char>::length(op)));
-                if (rhs.size() >= 2 && rhs.front() == '\'' && rhs.back() == '\'') {
-                    rhs = rhs.substr(1, rhs.size() - 2);
+    bool transition_allowed(const EdgeDef &edge,
+                            const std::unordered_map<std::string, std::string> *candidate_entities = nullptr,
+                            bool fresh_confirmation = false) const {
+        /* All transition paths use the same guard and destination-action checks. */
+        if (edge.requires_confirmation && !fresh_confirmation) return false;
+        /* A confirming turn cannot itself establish or replace consent-bound values. */
+        if (edge.requires_confirmation && !edge.extract_entities.empty()) return false;
+        for (const auto &guard : edge.guards) {
+            if (!eval_guard(guard)) return false;
+        }
+        if (candidate_entities) {
+            for (const auto &name : edge.extract_entities) {
+                if (candidate_entities->find(name) == candidate_entities->end()) return false;
+            }
+        } else if (!edge.extract_entities.empty()) {
+            return false;
+        }
+        auto destination = graph->nodes.find(edge.to);
+        if (destination != graph->nodes.end() && !destination->second.action_id.empty()) {
+            auto action = graph->actions.find(destination->second.action_id);
+            if (action != graph->actions.end()) {
+                for (const auto &name : action->second.required_entities) {
+                        if (edge.requires_confirmation &&
+                            std::find(edge.clear_entities.begin(), edge.clear_entities.end(), name) != edge.clear_entities.end()) return false;
+                        if (std::find(edge.clear_entities.begin(), edge.clear_entities.end(), name) != edge.clear_entities.end() &&
+                            (!candidate_entities || !candidate_entities->count(name))) return false;
+                    auto it = entities.find(name);
+                    if (candidate_entities && candidate_entities->find(name) != candidate_entities->end()) continue;
+                    if (it == entities.end() || it->second.empty()) return false;
                 }
-                auto eit = entities.find(lhs);
-                if (eit == entities.end()) return false;
-                const std::string &val = eit->second;
-                std::string sop(op);
-                if (sop == "==") return val == rhs;
-                if (sop == "!=") return val != rhs;
-                try {
-                    double dv = std::stod(val), dr = std::stod(rhs);
-                    if (sop == ">") return dv > dr;
-                    if (sop == "<") return dv < dr;
-                    if (sop == ">=") return dv >= dr;
-                    if (sop == "<=") return dv <= dr;
-                } catch (...) { return false; }
             }
         }
         return true;
     }
 
-    bool eval_guard(const std::string &guard) const {
-        auto or_pos = guard.find("||");
-        if (or_pos != std::string::npos) {
-            return eval_guard(guard.substr(0, or_pos)) || eval_guard(guard.substr(or_pos + 2));
+    bool explicit_confirmation_match(const EdgeDef &edge, gclu_input_kind_t kind,
+                                     const std::string &raw_input) const {
+        if (!edge.requires_confirmation) return true;
+        if (kind == GCLU_INPUT_DTMF) {
+            const std::string digits = trim(raw_input);
+            return std::find(edge.dtmf.begin(), edge.dtmf.end(), digits) != edge.dtmf.end();
         }
-        auto and_pos = guard.find("&&");
-        if (and_pos != std::string::npos) {
-            return eval_guard(guard.substr(0, and_pos)) && eval_guard(guard.substr(and_pos + 2));
+        if (kind != GCLU_INPUT_SPEECH) return false;
+        const std::string input = normalise_match_text(raw_input);
+        static const std::unordered_set<std::string> affirmative = {
+            "yes", "yes please", "yeah", "yep", "correct", "confirm", "confirmed", "i agree", "okay", "ok"
+        };
+        if (!affirmative.count(input)) return false;
+        for (const auto &expression : edge.exact) {
+            if (normalise_match_text(expression) == input) return true;
         }
-        return eval_guard_atom(guard);
+        return false;
     }
 
     bool try_extract_entity(const std::string &ename, gclu_input_kind_t kind, const std::string &raw_input, std::string &out_val) const {
@@ -358,29 +474,51 @@ struct gclu_session {
         if (it == graph->entities.end()) return false;
         const EntityDef &ed = it->second;
 
-        if (kind == GCLU_INPUT_DTMF) {
-            std::string d = trim(raw_input);
-            if (ed.has_dtmf_pattern) {
-                if (std::regex_match(d, ed.compiled_dtmf_pattern)) {
-                    out_val = d;
-                    return true;
-                }
-                return false;
-            }
-            if (ed.has_pattern) {
-                if (std::regex_match(d, ed.compiled_pattern)) {
-                    out_val = d;
-                    return true;
-                }
-            }
-            return false;
+        const bool keypad = kind == GCLU_INPUT_DTMF;
+        if (!keypad && kind != GCLU_INPUT_SPEECH) return false;
+        std::string norm = keypad ? trim(raw_input) : normalise_text(raw_input);
+        if (keypad) {
+            if (norm.empty() || norm.find_first_not_of("0123456789*#ABCD") != std::string::npos) return false;
+            if (ed.has_dtmf_pattern && !std::regex_match(norm, ed.compiled_dtmf_pattern)) return false;
+        } else if (ed.english && (ed.type == "integer" || ed.type == "number" || ed.type == "time")) {
+            if (norm == "noon" && ed.type == "time") norm = "12 pm";
+            else if (norm == "midnight" && ed.type == "time") norm = "12 am";
+            else norm = normalise_spoken_numbers(norm);
         }
-
-        std::string norm = normalise_spoken_numbers(normalise_text(raw_input));
+        auto valid_value = [&](const std::string &value) {
+            if (keypad && ed.has_dtmf_pattern) return true;
+            return !ed.has_pattern || std::regex_match(value, ed.compiled_pattern);
+        };
+        if (ed.type == "time") {
+            static const std::regex time_re(R"(^([0-9]{1,2})(?::([0-9]{2}))? ?(am|pm)?$)");
+            std::smatch tm;
+            if (!std::regex_match(norm, tm, time_re) || !valid_value(norm)) return false;
+            const int hour = std::stoi(tm[1].str());
+            const int minute = tm[2].matched ? std::stoi(tm[2].str()) : 0;
+            if (minute > 59 || (tm[3].matched ? (hour < 1 || hour > 12) : hour > 23)) return false;
+            out_val = norm;
+            return true;
+        }
+        if (ed.type == "integer" || ed.type == "number") {
+            static const std::regex integer(R"(^-?[0-9]+$)");
+            static const std::regex decimal(R"(^-?[0-9]+(?:\.[0-9]+)?$)");
+            if (!std::regex_match(norm, ed.type == "integer" ? integer : decimal) || !valid_value(norm)) return false;
+            char *end = nullptr;
+            const double n = std::strtod(norm.c_str(), &end);
+            if (!std::isfinite(n) || end != norm.data() + norm.size()) return false;
+            if ((ed.has_minimum && n < ed.minimum) || (ed.has_maximum && n > ed.maximum)) return false;
+            out_val = norm;
+            return true;
+        }
+        if (keypad && (ed.has_pattern || ed.has_dtmf_pattern) && valid_value(norm) && ed.values.empty()) {
+            out_val = norm;
+            return true;
+        }
         if (!ed.values.empty()) {
             for (const auto &v : ed.values) {
-                if (norm == normalise_text(v) || norm.find(normalise_text(v)) != std::string::npos) {
+                if (contains_phrase(norm, v)) {
                     out_val = v;
+                    if (!valid_value(out_val)) return false;
                     return true;
                 }
             }
@@ -390,7 +528,7 @@ struct gclu_session {
             std::smatch m;
             if (std::regex_search(norm, m, ed.compiled_pattern)) {
                 out_val = trim(m.str(0));
-                return true;
+                return valid_value(out_val);
             }
         }
         return false;
@@ -420,8 +558,7 @@ struct gclu_session {
             }
             if (!expr_matched) {
                 for (const auto &syn : edge.synonyms) {
-                    std::string ns = normalise_text(syn);
-                    if (norm == ns || norm.find(ns) != std::string::npos) {
+                    if (contains_phrase(norm, syn)) {
                         expr_matched = true;
                         break;
                     }
@@ -447,6 +584,8 @@ struct gclu_session {
             }
         }
 
+        if (extracted.size() != edge.extract_entities.size()) return false;
+
         return true;
     }
 
@@ -464,11 +603,12 @@ struct gclu_session {
                 std::string caller_node = subgraph_stack.back();
                 subgraph_stack.pop_back();
                 for (const auto &e : graph->edges) {
-                    if (e.from == caller_node && eval_guard(e.guards.empty() ? "" : e.guards[0])) {
+                    if (e.from == caller_node && transition_allowed(e)) {
                         current_node_id = e.to;
                         break;
                     }
                 }
+                if (current_node_id == cur.id) break;
                 continue;
             }
             break;
@@ -597,6 +737,7 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
     if (!session || !out_result) return -1;
     session->last_used_jepa = false;
     std::string input = input_utf8 ? input_utf8 : "";
+    session->fresh_entities.clear();
 
     if (kind == GCLU_INPUT_EVENT && input == "session.start") {
         session->populate_result_for_current_node(out_result);
@@ -605,36 +746,58 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
 
     const EdgeDef *matched_edge = nullptr;
     std::unordered_map<std::string, std::string> matched_entities;
+    bool ambiguous_match = false;
 
     for (const auto &edge : session->graph->edges) {
         if (edge.from != session->current_node_id) continue;
         std::unordered_map<std::string, std::string> candidate_entities;
         if (!session->edge_matches(edge, kind, input, candidate_entities)) continue;
+        if (!session->explicit_confirmation_match(edge, kind, input)) continue;
 
         /* Temporarily apply extracted entities to evaluate guards */
         auto saved_entities = session->entities;
+        auto saved_fresh = session->fresh_entities;
+        session->fresh_entities.clear();
         for (const auto &[ek, ev] : candidate_entities) {
             session->entities[ek] = ev;
+            session->fresh_entities.insert(ek);
         }
-        bool guards_ok = true;
-        for (const auto &g : edge.guards) {
-            if (!session->eval_guard(g)) {
-                guards_ok = false;
+        bool guards_ok = session->transition_allowed(edge, &candidate_entities, edge.requires_confirmation);
+        session->entities = std::move(saved_entities);
+        session->fresh_entities = std::move(saved_fresh);
+
+        if (guards_ok) {
+            if (!matched_edge) {
+                matched_edge = &edge;
+                matched_entities = std::move(candidate_entities);
+            } else if (edge.priority == matched_edge->priority) {
+                /* Equal-priority eligible edges are ambiguous regardless of graph order. */
+                ambiguous_match = true;
+            } else {
+                /* Edges are stable-sorted by priority; this is the next tier. */
                 break;
             }
         }
-        session->entities = std::move(saved_entities);
+    }
 
-        if (guards_ok) {
-            matched_edge = &edge;
-            matched_entities = std::move(candidate_entities);
-            break;
+    if (ambiguous_match) {
+        /* Do not commit either edge's extracted entities or consult JEPA. */
+        if (!session->graph->recovery_node_id.empty()) {
+            session->current_node_id = session->graph->recovery_node_id;
+            session->node_retries[session->current_node_id] = 0;
         }
+        session->populate_result_for_current_node(out_result);
+        return 0;
     }
 
     if (matched_edge) {
+        for (const auto &ek : matched_edge->clear_entities) {
+            session->entities.erase(ek);
+            session->fresh_entities.erase(ek);
+        }
         for (const auto &[ek, ev] : matched_entities) {
             session->entities[ek] = ev;
+            session->fresh_entities.insert(ek);
         }
         session->current_node_id = matched_edge->to;
         session->node_retries[session->current_node_id] = 0;
@@ -648,11 +811,8 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
         std::vector<const EdgeDef *> cand_edges;
         for (const auto &edge : session->graph->edges) {
             if (edge.from != session->current_node_id) continue;
-            bool guards_ok = true;
-            for (const auto &g : edge.guards) {
-                if (!session->eval_guard(g)) { guards_ok = false; break; }
-            }
-            if (guards_ok) cand_edges.push_back(&edge);
+            /* Prediction cannot invent extracted captures. */
+            if (edge.extract_entities.empty() && session->transition_allowed(edge)) cand_edges.push_back(&edge);
         }
         if (!cand_edges.empty()) {
             std::string ep = session->engine->config.jepa_endpoint;
@@ -820,31 +980,28 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
 
 GCLU_API int gclu_session_action_result(gclu_session_t *session, int success, const char *payload_json, gclu_turn_result_t *out_result) {
     if (!session || !out_result) return -1;
-    session->has_action_result = true;
-    session->last_action_success = (success != 0);
-    session->action_fields.clear();
-
+    std::unordered_map<std::string, std::string> parsed_fields;
     if (payload_json && payload_json[0] != '\0') {
         gclu::JsonValue v;
         std::string err;
-        if (gclu::parse_json(payload_json, v, err) && v.is_object()) {
-            for (const auto &[k, val] : v.as_object()) {
-                if (val.is_string()) session->action_fields[k] = val.as_string();
-                else if (val.is_number()) session->action_fields[k] = std::to_string(val.as_int());
-                else if (val.is_bool()) session->action_fields[k] = val.as_bool() ? "true" : "false";
-            }
+        if (!gclu::parse_json(payload_json, v, err) || !v.is_object()) return -3;
+        for (const auto &[k, val] : v.as_object()) {
+            if (val.is_string()) parsed_fields[k] = val.as_string();
+            else if (val.is_number()) {
+                std::ostringstream number;
+                number << std::setprecision(std::numeric_limits<double>::max_digits10)
+                       << std::get<double>(val.data);
+                parsed_fields[k] = number.str();
+            } else if (val.is_bool()) parsed_fields[k] = val.as_bool() ? "true" : "false";
         }
     }
+    session->has_action_result = true;
+    session->last_action_success = (success != 0);
+    session->action_fields = std::move(parsed_fields);
 
     for (const auto &edge : session->graph->edges) {
         if (edge.from != session->current_node_id) continue;
-        bool guards_ok = true;
-        for (const auto &g : edge.guards) {
-            if (!session->eval_guard(g)) {
-                guards_ok = false;
-                break;
-            }
-        }
+        bool guards_ok = session->transition_allowed(edge);
         if (guards_ok) {
             session->current_node_id = edge.to;
             session->node_retries[session->current_node_id] = 0;
