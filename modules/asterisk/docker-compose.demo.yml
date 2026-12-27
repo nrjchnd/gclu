@@ -1,0 +1,15 @@
+services:
+  mock-reservation-api:
+    image: python:3.11-slim
+    command: python -m http.server 8080
+  asterisk-gclu:
+    image: ubuntu:24.04
+    depends_on:
+      - mock-reservation-api
+    volumes:
+      - ../..:/workspace:ro
+    command: >
+      bash -c "apt-get update -qq && apt-get install -y -qq build-essential cmake &&
+      cp -r /workspace /tmp/w && cd /tmp/w/modules/asterisk &&
+      cmake -S . -B build -DCMAKE_BUILD_TYPE=Release &&
+      cmake --build build && ctest --test-dir build --output-on-failure"
