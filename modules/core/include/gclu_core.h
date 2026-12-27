@@ -4,6 +4,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#if defined(_WIN32) && defined(GCLU_SHARED)
+  #ifdef GCLU_EXPORTS
+    #define GCLU_API __declspec(dllexport)
+  #else
+    #define GCLU_API __declspec(dllimport)
+  #endif
+#else
+  #define GCLU_API
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -37,22 +47,24 @@ typedef struct {
     const char    *current_node_id;
     const char    *response_text;
     const char    *audio_ref;
-    const char    *action_id;      /* Set when outcome == GCLU_OUTCOME_ACTION */
-    const char    *transfer_target;/* Set when outcome == GCLU_OUTCOME_TRANSFER */
+    const char    *action_id;       /* Set when outcome == GCLU_OUTCOME_ACTION */
+    const char    *transfer_target; /* Set when outcome == GCLU_OUTCOME_TRANSFER */
     int            barge_in;
     int            used_jepa_fallback;
 } gclu_turn_result_t;
 
 /* Engine lifecycle (loads and verifies immutable .gclu.json graphs) */
-gclu_engine_t *gclu_engine_create(const gclu_runtime_config_t *config);
-int            gclu_engine_load_graph_file(gclu_engine_t *engine, const char *path, const char *expected_sha256);
-void           gclu_engine_destroy(gclu_engine_t *engine);
+GCLU_API gclu_engine_t *gclu_engine_create(const gclu_runtime_config_t *config);
+GCLU_API int            gclu_engine_load_graph_file(gclu_engine_t *engine, const char *path, const char *expected_sha256);
+GCLU_API void           gclu_engine_destroy(gclu_engine_t *engine);
 
 /* Session lifecycle (pinned to the graph revision active at session start) */
-gclu_session_t *gclu_session_start(gclu_engine_t *engine, const char *tenant_id, const char *graph_id, const char *call_id);
-int             gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, const char *input_utf8, gclu_turn_result_t *out_result);
-int             gclu_session_action_result(gclu_session_t *session, int success, const char *payload_json, gclu_turn_result_t *out_result);
-void            gclu_session_end(gclu_session_t *session);
+GCLU_API gclu_session_t *gclu_session_start(gclu_engine_t *engine, const char *tenant_id, const char *graph_id, const char *call_id);
+GCLU_API int             gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, const char *input_utf8, gclu_turn_result_t *out_result);
+GCLU_API int             gclu_session_action_result(gclu_session_t *session, int success, const char *payload_json, gclu_turn_result_t *out_result);
+GCLU_API const char     *gclu_session_get_revision(gclu_session_t *session);
+GCLU_API const char     *gclu_session_get_entity(gclu_session_t *session, const char *name);
+GCLU_API void            gclu_session_end(gclu_session_t *session);
 
 #ifdef __cplusplus
 }
