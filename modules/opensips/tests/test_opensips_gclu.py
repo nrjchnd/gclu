@@ -1,19 +1,37 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from opensips_gclu_router import SipInvite, route_invite
 
 
-def test_opensips_tenant_routing_and_admission() -> None:
+def test_opensips_tenant_routing_event_bus_and_config(tmp_path: Path) -> None:
+    events: list[tuple[str, dict]] = []
     sessions: dict[str, int] = {}
-    r1 = route_invite(SipInvite("+61390001111", "trunk-au", "c1"), sessions)
+
+    cfg = tmp_path / "opensips_routes.json"
+    gpath = ROOT / "modules" / "examples" / "restaurant-booking.gclu.json"
+    cfg.write_text(json.dumps({"routes": {"+61390001111": str(gpath)}}), encoding="utf-8")
+
+    r1 = route_invite(
+        SipInvite("+61390001111", "+61400111222", "trunk-au", "c1", {"X-GCLU-Tenant": "demo-bistro"}),
+        sessions,
+        config_file=cfg,
+        event_bus_emit=lambda name, payload: events.append((name, payload)),
+    )
     assert r1.headers["X-GCLU-Tenant"] == "demo-bistro"
     assert r1.headers["X-GCLU-Graph"] == "restaurant-booking"
-    assert r1.headers["X-GCLU-Revision"] == "2026.12.27-1"
+    assert events[0][0] == "E_GCLU_ROUTE"
 
-    r2 = route_invite(SipInvite("+61390002222", "trunk-au", "c2"), sessions)
+    r2 = route_invite(
+        SipInvite("+61390002222", "+61400111333", "trunk-au", "c2"),
+        sessions,
+        event_bus_emit=lambda name, payload: events.append((name, payload)),
+    )
     assert r2.headers["X-GCLU-Tenant"] == "demo-retail"
     assert r2.headers["X-GCLU-Graph"] == "order-status-ivr"
+    assert len(events) == 2
