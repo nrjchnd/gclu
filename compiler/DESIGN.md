@@ -2,7 +2,7 @@
 
 ## 1. Purpose
 
-The `compiler/` component transforms unstructured and semi-structured enterprise knowledge—uploaded call samples, Markdown knowledge bases (`.md`), SOPs, FAQs, OpenAPI specifications, and business rules—into an immutable, verified, deterministic `.gclu.json` executable conversation graph.
+The `compiler/` component transforms unstructured and semi-structured enterprise knowledge (uploaded call samples, Markdown knowledge bases (`.md`), SOPs, FAQs, OpenAPI specifications, and business rules) into an immutable, verified, deterministic `.gclu.json` executable conversation graph.
 
 It implements **Sections 3, 4, 5, and 14** of [SPECIFICATION.md](../SPECIFICATION.md).
 

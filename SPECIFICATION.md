@@ -1,8 +1,8 @@
 # Graph-Compiled Language Understanding (GCLU)
 
-**Unified Technical Specification — Version 0.3**
+**Unified Technical Specification (Version 0.3)**
 
-> **GCLU — Conversation compiled. Intelligence precomputed. Execution deterministic.**
+> **GCLU: Conversation compiled. Intelligence precomputed. Execution deterministic.**
 
 ---
 
@@ -452,7 +452,7 @@ The execution core provides:
 - Response selection.
 - Session lifecycle management.
 
-Platform-specific modules (such as native Asterisk or FreeSWITCH modules) retrieve or load the applicable tenant graph, execute the conversational process locally, and connect the execution core to the capabilities of the host telecommunications system—including ASR, TTS, DTMF input, SIP/RTP infrastructure, MRCP services, business APIs, and call routing/transfer mechanisms.
+Platform-specific modules (such as native Asterisk or FreeSWITCH modules) retrieve or load the applicable tenant graph, execute the conversational process locally, and connect the execution core to the capabilities of the host telecommunications system, including ASR, TTS, DTMF input, SIP/RTP infrastructure, MRCP services, business APIs, and call routing/transfer mechanisms.
 
 ### 12.3 Integration Methods
 

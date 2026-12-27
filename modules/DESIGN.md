@@ -2,7 +2,7 @@
 
 ## 1. Architecture Overview
 
-Every telecommunications and real-time media integration shares the same portable deterministic execution engine—**`libgclu_core`**—exposed via a stable C11 ABI ([`core/include/gclu_core.h`](./core/include/gclu_core.h)).
+Every telecommunications and real-time media integration shares the same portable deterministic execution engine (**`libgclu_core`**), exposed via a stable C11 ABI ([`core/include/gclu_core.h`](./core/include/gclu_core.h)).
 
 *(Note: SEMS is excluded from this workspace.)*
 

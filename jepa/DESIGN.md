@@ -16,8 +16,8 @@ All platform modules (`asterisk`, `freeswitch`, `opensips`, `kamailio`, `janus`,
    - During Stage 6 of `compiler/`, each semantic node's `semantic_summary`, prompt, and valid transitions are encoded into fixed-dimension latent vectors (`d = 384`) and stored in a sidecar index (`<graph_id>.jepa.bin` / `safetensors`).
 2. **Runtime (Sub-15 ms Conditional Inference)**
    - When `libgclu_core` hits an unresolved utterance, it sends `(utterance, current_node_id, context_summary, permitted_candidate_node_ids[])` to the JEPA predictor over:
-     - **Option A — Embedded ONNX Runtime (C/C++ API)**: Linked directly into `libgclu_core` for zero-network, in-process inference inside Asterisk, FreeSWITCH, or Janus.
-     - **Option B — Local Sidecar (`jepa-server`)**: gRPC over Unix Domain Socket (`/run/gclu/jepa.sock`) or HTTP/2 (`127.0.0.1:50051`) for shared multi-worker access from Kamailio, OpenSIPS, LiveKit, or UniMRCP.
+     - **Option A (Embedded ONNX Runtime C/C++ API)**: Linked directly into `libgclu_core` for zero-network, in-process inference inside Asterisk, FreeSWITCH, or Janus.
+     - **Option B (Local Sidecar `jepa-server`)**: gRPC over Unix Domain Socket (`/run/gclu/jepa.sock`) or HTTP/2 (`127.0.0.1:50051`) for shared multi-worker access from Kamailio, OpenSIPS, LiveKit, or UniMRCP.
 3. **Strict Validation & Deadline**
    - Default execution deadline: **50 ms** (configurable per tenant).
    - If the predictor times out, is unavailable, or returns confidence/margin below threshold, `libgclu_core` immediately routes to the graph's precompiled `recovery` or `clarify` path.

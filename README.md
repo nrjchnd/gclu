@@ -2,9 +2,9 @@
 
 **Conversation compiled. Intelligence precomputed. Execution deterministic.**
 
-Graph-Compiled Language Understanding (GCLU) is a computational architecture for real-time voice, conversational IVR, and telecommunications NLU. Instead of running live large language models (LLMs) during active calls, GCLU uses an LLM **at compile time** to map domain knowledge, call recordings, policies, and APIs into a verified, immutable semantic graph (`.gclu.json`). At runtime, a lightweight deterministic interpreter (`libgclu_core`) executes conversations—empirically measured at **0.12–1.56 µs** per turn (`10`–`1,000` nodes, [`BENCHMARK_REPORT.md`](./benchmarks/BENCHMARK_REPORT.md))—with optional bounded **JEPA** predictive fallback and **zero live LLM dependency**.
+Graph-Compiled Language Understanding (GCLU) is a computational architecture for real-time voice, conversational IVR, and telecommunications NLU. Instead of running live large language models (LLMs) during active calls, GCLU uses an LLM **at compile time** to map domain knowledge, call recordings, policies, and APIs into a verified, immutable semantic graph (`.gclu.json`). At runtime, a lightweight deterministic interpreter (`libgclu_core`) executes conversations (empirically measured at **0.12–1.56 µs** per turn for `10`–`1,000` nodes in [`BENCHMARK_REPORT.md`](./benchmarks/BENCHMARK_REPORT.md)) with optional bounded **JEPA** predictive fallback and **zero live LLM dependency**.
 
-> **Normative Reference:** [Unified Technical Specification — Version 0.3](./SPECIFICATION.md)
+> **Normative Reference:** [Unified Technical Specification (Version 0.3)](./SPECIFICATION.md)
 
 ---
 
@@ -71,8 +71,8 @@ Graph-Compiled Language Understanding (GCLU) is a computational architecture for
 
 ### 3. Portable Core & Platform Modules (`modules/`)
 All modules share [`modules/core/include/gclu_core.h`](./modules/core/include/gclu_core.h) (`libgclu_core`) and are independently testable against the shared example graphs in [`modules/examples/`](./modules/examples/):
-- [`restaurant-booking.gclu.json`](./modules/examples/restaurant-booking.gclu.json) — Restaurant table reservation (`demo-bistro`): contextual disambiguation (e.g., `"eight"` as `party_size` vs. `reservation_time`), confirmation guards, DTMF fallback, and host transfer.
-- [`order-status-ivr.gclu.json`](./modules/examples/order-status-ivr.gclu.json) — Retail order lookup (`demo-retail`): alphanumeric/numeric entity capture, HTTP API action dispatch, and retry recovery.
+- [`restaurant-booking.gclu.json`](./modules/examples/restaurant-booking.gclu.json): Restaurant table reservation (`demo-bistro`) covering contextual disambiguation (e.g., `"eight"` as `party_size` vs. `reservation_time`), confirmation guards, DTMF fallback, and host transfer.
+- [`order-status-ivr.gclu.json`](./modules/examples/order-status-ivr.gclu.json): Retail order lookup (`demo-retail`) covering alphanumeric/numeric entity capture, HTTP API action dispatch, and retry recovery.
 
 | Platform | Module | Integration Scope |
 |---|---|---|
