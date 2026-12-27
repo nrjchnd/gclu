@@ -1,0 +1,22 @@
+{
+  "fixture_id": "restaurant-disambiguation",
+  "description": "Contextual disambiguation of 'eight' as party_size then reservation_time, followed by DTMF confirmation and booking API success.",
+  "graph_file": "modules/examples/restaurant-booking.gclu.json",
+  "tenant_id": "demo-bistro",
+  "graph_id": "restaurant-booking",
+  "verify_sha256": true,
+  "turns": [
+    { "kind": "event", "input": "session.start", "expect_node": "n_greet", "expect_outcome": "continue" },
+    { "kind": "speech", "input": "I want to book a table", "expect_node": "n_collect_party_size", "expect_outcome": "continue" },
+    { "kind": "speech", "input": "eight", "expect_node": "n_collect_time", "expect_outcome": "continue", "expect_entities": { "party_size": "8" } },
+    { "kind": "speech", "input": "eight", "expect_node": "n_confirm_booking", "expect_outcome": "continue", "expect_entities": { "reservation_time": "8" } },
+    {
+      "kind": "dtmf",
+      "input": "1",
+      "expect_node": "n_exec_book",
+      "expect_outcome": "action",
+      "expect_action_id": "act_book_table",
+      "action_result": { "success": true, "payload": "{\"booking_ref\":\"RB-100\"}", "expect_node": "n_done", "expect_outcome": "terminal" }
+    }
+  ]
+}

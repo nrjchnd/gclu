@@ -1,0 +1,27 @@
+{
+  "fixture_id": "order-status-lookup",
+  "description": "Order ID capture, API failure recovery, retry, and successful terminal response.",
+  "graph_file": "modules/examples/order-status-ivr.gclu.json",
+  "tenant_id": "demo-retail",
+  "graph_id": "order-status-ivr",
+  "verify_sha256": true,
+  "turns": [
+    { "kind": "event", "input": "session.start", "expect_node": "n_welcome", "expect_outcome": "continue" },
+    {
+      "kind": "dtmf",
+      "input": "999999",
+      "expect_node": "n_lookup",
+      "expect_outcome": "action",
+      "expect_action_id": "act_lookup_order",
+      "action_result": { "success": false, "payload": "{}", "expect_node": "n_not_found", "expect_outcome": "continue" }
+    },
+    {
+      "kind": "dtmf",
+      "input": "123456",
+      "expect_node": "n_lookup",
+      "expect_outcome": "action",
+      "expect_action_id": "act_lookup_order",
+      "action_result": { "success": true, "payload": "{\"status\":\"out for delivery\"}", "expect_node": "n_report_status", "expect_outcome": "terminal", "expect_response_contains": "out for delivery" }
+    }
+  ]
+}

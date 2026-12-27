@@ -1,0 +1,44 @@
+[
+  {
+    "fixture_id": "order-status-lookup",
+    "kind": "golden",
+    "passed": true,
+    "details": "All 3 turns matched"
+  },
+  {
+    "fixture_id": "restaurant-disambiguation",
+    "kind": "golden",
+    "passed": true,
+    "details": "All 5 turns matched"
+  },
+  {
+    "fixture_id": "restaurant-recovery-escalation",
+    "kind": "golden",
+    "passed": true,
+    "details": "All 5 turns matched"
+  },
+  {
+    "fixture_id": "revision-pinning",
+    "kind": "golden",
+    "passed": true,
+    "details": "Session 1 pinned to 2026.12.27-1; session 2 on 2026.12.27-2"
+  },
+  {
+    "fixture_id": "reject_bad_sha256",
+    "kind": "negative",
+    "passed": true,
+    "details": "load_graph_file returned rc=-2"
+  },
+  {
+    "fixture_id": "reject_malformed_json",
+    "kind": "negative",
+    "passed": true,
+    "details": "malformed JSON returned rc=-3"
+  },
+  {
+    "fixture_id": "reject_unknown_tenant",
+    "kind": "negative",
+    "passed": true,
+    "details": "unknown tenant returned NULL session"
+  }
+]

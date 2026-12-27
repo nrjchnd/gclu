@@ -1,0 +1,9 @@
+{
+  "fixture_id": "security-and-boundary",
+  "description": "Negative tests: SHA-256 mismatch rejection, malformed JSON rejection, and unknown tenant/graph rejection.",
+  "cases": [
+    { "name": "reject_bad_sha256", "type": "bad_sha256", "graph_file": "modules/examples/restaurant-booking.gclu.json" },
+    { "name": "reject_malformed_json", "type": "malformed_json" },
+    { "name": "reject_unknown_tenant", "type": "unknown_tenant", "graph_file": "modules/examples/restaurant-booking.gclu.json" }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "fixture_id": "restaurant-recovery-escalation",
+  "description": "Retry exhaustion at entry routes to n_recover, then DTMF 0 escalates to host stand.",
+  "graph_file": "modules/examples/restaurant-booking.gclu.json",
+  "tenant_id": "demo-bistro",
+  "graph_id": "restaurant-booking",
+  "verify_sha256": true,
+  "turns": [
+    { "kind": "event", "input": "session.start", "expect_node": "n_greet", "expect_outcome": "continue" },
+    { "kind": "speech", "input": "unmatched one", "expect_node": "n_greet", "expect_outcome": "continue" },
+    { "kind": "speech", "input": "unmatched two", "expect_node": "n_greet", "expect_outcome": "continue" },
+    { "kind": "speech", "input": "unmatched three", "expect_node": "n_recover", "expect_outcome": "continue" },
+    { "kind": "dtmf", "input": "0", "expect_node": "n_escalate", "expect_outcome": "transfer", "expect_transfer_target": "sip:host@demo-bistro.local" }
+  ]
+}

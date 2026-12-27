@@ -1,0 +1,9 @@
+{
+  "fixture_id": "revision-pinning",
+  "description": "Active sessions remain pinned to the graph revision active at session start even when a newer revision is loaded.",
+  "graph_file": "modules/examples/restaurant-booking.gclu.json",
+  "tenant_id": "demo-bistro",
+  "graph_id": "restaurant-booking",
+  "initial_revision": "2026.12.27-1",
+  "updated_revision": "2026.12.27-2"
+}
