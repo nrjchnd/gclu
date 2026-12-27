@@ -529,13 +529,9 @@ GCLU_API gclu_engine_t *gclu_engine_create(const gclu_runtime_config_t *config) 
     return e;
 }
 
-GCLU_API int gclu_engine_load_graph_file(gclu_engine_t *engine, const char *path, const char *expected_sha256) {
-    if (!engine || !path) return -1;
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs) return -1;
-    std::ostringstream ss;
-    ss << ifs.rdbuf();
-    std::string raw = ss.str();
+GCLU_API int gclu_engine_load_graph_memory(gclu_engine_t *engine, const char *json_utf8, size_t len, const char *expected_sha256) {
+    if (!engine || !json_utf8 || len == 0) return -1;
+    std::string raw(json_utf8, len);
 
     std::string digest = gclu::sha256_hex(raw);
     if (expected_sha256 && expected_sha256[0] != '\0') {
@@ -552,6 +548,16 @@ GCLU_API int gclu_engine_load_graph_file(gclu_engine_t *engine, const char *path
     engine->revisions[rev_key] = g;
     engine->active_graphs[active_key] = g;
     return 0;
+}
+
+GCLU_API int gclu_engine_load_graph_file(gclu_engine_t *engine, const char *path, const char *expected_sha256) {
+    if (!engine || !path) return -1;
+    std::ifstream ifs(path, std::ios::binary);
+    if (!ifs) return -1;
+    std::ostringstream ss;
+    ss << ifs.rdbuf();
+    std::string raw = ss.str();
+    return gclu_engine_load_graph_memory(engine, raw.data(), raw.size(), expected_sha256);
 }
 
 GCLU_API int gclu_engine_activate_revision(gclu_engine_t *engine, const char *tenant_id, const char *graph_id, const char *revision) {

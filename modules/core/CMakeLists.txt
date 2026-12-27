@@ -9,6 +9,7 @@ set(GCLU_SOURCES
     src/sha256.cpp
     src/json.cpp
     src/engine.cpp
+    src/resolver.cpp
 )
 
 add_library(gclu_core_static STATIC ${GCLU_SOURCES})

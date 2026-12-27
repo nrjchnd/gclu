@@ -12,6 +12,7 @@ add_library(asterisk_gclu_adapter STATIC
     src/res_gclu.c
     src/app_gclu.c
     src/http_action.c
+    src/stasis_gclu.c
 )
 target_include_directories(asterisk_gclu_adapter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(asterisk_gclu_adapter PUBLIC gclu_core_static)
