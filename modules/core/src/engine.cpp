@@ -14,11 +14,16 @@
 #include <unordered_map>
 #include <vector>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <unistd.h>
 #endif
 
@@ -29,6 +34,10 @@ struct EntityDef {
     std::string pattern;
     std::string dtmf_pattern;
     std::vector<std::string> values;
+    bool has_pattern = false;
+    std::regex compiled_pattern;
+    bool has_dtmf_pattern = false;
+    std::regex compiled_dtmf_pattern;
 };
 
 struct ActionDef {
@@ -59,6 +68,7 @@ struct EdgeDef {
     std::vector<std::string> exact;
     std::vector<std::string> synonyms;
     std::vector<std::string> patterns;
+    std::vector<std::regex> compiled_patterns;
     std::vector<std::string> dtmf;
     std::vector<std::string> extract_entities;
     std::vector<std::string> guards;
@@ -154,6 +164,18 @@ bool parse_graph(const std::string &raw, const std::string &digest, std::shared_
             ed.pattern = v.get_string("pattern");
             ed.dtmf_pattern = v.get_string("dtmf_pattern");
             ed.values = read_string_array(v.get("values"));
+            if (!ed.pattern.empty()) {
+                try {
+                    ed.compiled_pattern = std::regex(ed.pattern, std::regex::icase);
+                    ed.has_pattern = true;
+                } catch (...) { return false; }
+            }
+            if (!ed.dtmf_pattern.empty()) {
+                try {
+                    ed.compiled_dtmf_pattern = std::regex(ed.dtmf_pattern);
+                    ed.has_dtmf_pattern = true;
+                } catch (...) { return false; }
+            }
             g->entities[k] = std::move(ed);
         }
     }
@@ -211,6 +233,11 @@ bool parse_graph(const std::string &raw, const std::string &digest, std::shared_
             ed.exact = read_string_array(expr->get("exact"));
             ed.synonyms = read_string_array(expr->get("synonyms"));
             ed.patterns = read_string_array(expr->get("patterns"));
+            for (const auto &pat : ed.patterns) {
+                try {
+                    ed.compiled_patterns.emplace_back(pat, std::regex::icase);
+                } catch (...) { return false; }
+            }
             ed.dtmf = read_string_array(expr->get("dtmf"));
         }
         ed.extract_entities = read_string_array(ev.get("extract_entities"));
@@ -245,6 +272,7 @@ struct gclu_session {
     std::unordered_map<std::string, std::string> entities;
     std::unordered_map<std::string, std::string> action_fields;
     std::unordered_map<std::string, int> node_retries;
+    std::vector<std::string> subgraph_stack;
     bool has_action_result = false;
     bool last_action_success = false;
 
@@ -277,15 +305,52 @@ struct gclu_session {
         return out;
     }
 
-    bool eval_guard(const std::string &guard) const {
-        std::string g = trim(guard);
+    bool eval_guard_atom(const std::string &atom) const {
+        std::string g = trim(atom);
         if (g.rfind("entity_present('", 0) == 0 && g.size() > 18 && g.substr(g.size() - 2) == "')") {
             std::string ename = g.substr(16, g.size() - 18);
             return entities.find(ename) != entities.end();
         }
         if (g == "action_success == true") return has_action_result && last_action_success;
         if (g == "action_success == false") return has_action_result && !last_action_success;
+
+        const char *ops[] = {"==", "!=", ">=", "<=", ">", "<"};
+        for (const char *op : ops) {
+            auto pos = g.find(op);
+            if (pos != std::string::npos) {
+                std::string lhs = trim(g.substr(0, pos));
+                std::string rhs = trim(g.substr(pos + std::char_traits<char>::length(op)));
+                if (rhs.size() >= 2 && rhs.front() == '\'' && rhs.back() == '\'') {
+                    rhs = rhs.substr(1, rhs.size() - 2);
+                }
+                auto eit = entities.find(lhs);
+                if (eit == entities.end()) return false;
+                const std::string &val = eit->second;
+                std::string sop(op);
+                if (sop == "==") return val == rhs;
+                if (sop == "!=") return val != rhs;
+                try {
+                    double dv = std::stod(val), dr = std::stod(rhs);
+                    if (sop == ">") return dv > dr;
+                    if (sop == "<") return dv < dr;
+                    if (sop == ">=") return dv >= dr;
+                    if (sop == "<=") return dv <= dr;
+                } catch (...) { return false; }
+            }
+        }
         return true;
+    }
+
+    bool eval_guard(const std::string &guard) const {
+        auto or_pos = guard.find("||");
+        if (or_pos != std::string::npos) {
+            return eval_guard(guard.substr(0, or_pos)) || eval_guard(guard.substr(or_pos + 2));
+        }
+        auto and_pos = guard.find("&&");
+        if (and_pos != std::string::npos) {
+            return eval_guard(guard.substr(0, and_pos)) && eval_guard(guard.substr(and_pos + 2));
+        }
+        return eval_guard_atom(guard);
     }
 
     bool try_extract_entity(const std::string &ename, gclu_input_kind_t kind, const std::string &raw_input, std::string &out_val) const {
@@ -295,24 +360,18 @@ struct gclu_session {
 
         if (kind == GCLU_INPUT_DTMF) {
             std::string d = trim(raw_input);
-            if (!ed.dtmf_pattern.empty()) {
-                try {
-                    std::regex re(ed.dtmf_pattern);
-                    if (std::regex_match(d, re)) {
-                        out_val = d;
-                        return true;
-                    }
-                } catch (...) {}
+            if (ed.has_dtmf_pattern) {
+                if (std::regex_match(d, ed.compiled_dtmf_pattern)) {
+                    out_val = d;
+                    return true;
+                }
                 return false;
             }
-            if (!ed.pattern.empty()) {
-                try {
-                    std::regex re(ed.pattern);
-                    if (std::regex_match(d, re)) {
-                        out_val = d;
-                        return true;
-                    }
-                } catch (...) {}
+            if (ed.has_pattern) {
+                if (std::regex_match(d, ed.compiled_pattern)) {
+                    out_val = d;
+                    return true;
+                }
             }
             return false;
         }
@@ -327,15 +386,12 @@ struct gclu_session {
             }
             return false;
         }
-        if (!ed.pattern.empty()) {
-            try {
-                std::regex re(ed.pattern, std::regex::icase);
-                std::smatch m;
-                if (std::regex_search(norm, m, re)) {
-                    out_val = trim(m.str(0));
-                    return true;
-                }
-            } catch (...) {}
+        if (ed.has_pattern) {
+            std::smatch m;
+            if (std::regex_search(norm, m, ed.compiled_pattern)) {
+                out_val = trim(m.str(0));
+                return true;
+            }
         }
         return false;
     }
@@ -372,14 +428,11 @@ struct gclu_session {
                 }
             }
             if (!expr_matched) {
-                for (const auto &pat : edge.patterns) {
-                    try {
-                        std::regex re(pat, std::regex::icase);
-                        if (std::regex_search(norm, re)) {
-                            expr_matched = true;
-                            break;
-                        }
-                    } catch (...) {}
+                for (const auto &re : edge.compiled_patterns) {
+                    if (std::regex_search(norm, re)) {
+                        expr_matched = true;
+                        break;
+                    }
                 }
             }
         }
@@ -398,6 +451,28 @@ struct gclu_session {
     }
 
     void populate_result_for_current_node(gclu_turn_result_t *out_result) {
+        /* P8-02: Enter/exit reusable subgraphs via call stack */
+        while (true) {
+            const NodeDef &cur = graph->nodes.at(current_node_id);
+            if (cur.kind == "subgraph" && !cur.subgraph_id.empty() &&
+                graph->nodes.find(cur.subgraph_id) != graph->nodes.end()) {
+                subgraph_stack.push_back(current_node_id);
+                current_node_id = cur.subgraph_id;
+                continue;
+            }
+            if (cur.kind == "terminal" && !subgraph_stack.empty()) {
+                std::string caller_node = subgraph_stack.back();
+                subgraph_stack.pop_back();
+                for (const auto &e : graph->edges) {
+                    if (e.from == caller_node && eval_guard(e.guards.empty() ? "" : e.guards[0])) {
+                        current_node_id = e.to;
+                        break;
+                    }
+                }
+                continue;
+            }
+            break;
+        }
         const NodeDef &node = graph->nodes.at(current_node_id);
         res_node_id = node.id;
         res_prompt = render_prompt(node.prompt);
@@ -479,6 +554,17 @@ GCLU_API int gclu_engine_load_graph_file(gclu_engine_t *engine, const char *path
     return 0;
 }
 
+GCLU_API int gclu_engine_activate_revision(gclu_engine_t *engine, const char *tenant_id, const char *graph_id, const char *revision) {
+    if (!engine || !tenant_id || !graph_id || !revision) return -1;
+    std::lock_guard<std::mutex> lock(engine->mu);
+    std::string active_key = std::string(tenant_id) + ":" + graph_id;
+    std::string rev_key = active_key + ":" + revision;
+    auto it = engine->revisions.find(rev_key);
+    if (it == engine->revisions.end()) return -1;
+    engine->active_graphs[active_key] = it->second;
+    return 0;
+}
+
 GCLU_API void gclu_engine_destroy(gclu_engine_t *engine) {
     delete engine;
 }
@@ -550,7 +636,6 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
         return 0;
     }
 
-#if !defined(_WIN32)
     /* Conditional JEPA predictive fallback when primary resolution fails */
     if (kind == GCLU_INPUT_SPEECH && session->engine && session->engine->config.jepa_endpoint &&
         session->engine->config.jepa_endpoint[0] != '\0') {
@@ -565,92 +650,150 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
         }
         if (!cand_edges.empty()) {
             std::string ep = session->engine->config.jepa_endpoint;
-            if (ep.rfind("http://", 0) == 0) ep = ep.substr(7);
-            auto slash = ep.find('/');
-            if (slash != std::string::npos) ep = ep.substr(0, slash);
-            auto colon = ep.find(':');
-            std::string host = (colon == std::string::npos) ? ep : ep.substr(0, colon);
-            std::string port = (colon == std::string::npos) ? "50051" : ep.substr(colon + 1);
+            uint32_t tmo = session->engine->config.jepa_timeout_ms ? session->engine->config.jepa_timeout_ms : 50;
+            std::ostringstream body;
+            std::string esc_utt;
+            for (char c : input) {
+                if (c == '"' || c == '\\') esc_utt.push_back('\\');
+                esc_utt.push_back(c);
+            }
+            body << "{\"graph_id\":\"" << session->graph->graph_id
+                 << "\",\"utterance\":\"" << esc_utt
+                 << "\",\"permitted_candidate_ids\":[";
+            for (size_t i = 0; i < cand_edges.size(); ++i) {
+                if (i > 0) body << ",";
+                body << "\"" << cand_edges[i]->to << "\"";
+            }
+            body << "]}";
+            std::string bstr = body.str();
+            std::string resp;
 
-            struct addrinfo hints{}, *ai = nullptr;
-            hints.ai_family = AF_UNSPEC;
-            hints.ai_socktype = SOCK_STREAM;
-            if (getaddrinfo(host.c_str(), port.c_str(), &hints, &ai) == 0 && ai) {
-                int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+#if defined(_WIN32)
+            WSADATA wsa;
+            if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
+                if (ep.rfind("http://", 0) == 0) ep = ep.substr(7);
+                auto slash = ep.find('/');
+                if (slash != std::string::npos) ep = ep.substr(0, slash);
+                auto colon = ep.find(':');
+                std::string host = (colon == std::string::npos) ? ep : ep.substr(0, colon);
+                std::string port = (colon == std::string::npos) ? "50051" : ep.substr(colon + 1);
+                struct addrinfo hints{}, *ai = nullptr;
+                hints.ai_family = AF_UNSPEC;
+                hints.ai_socktype = SOCK_STREAM;
+                if (getaddrinfo(host.c_str(), port.c_str(), &hints, &ai) == 0 && ai) {
+                    SOCKET fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+                    if (fd != INVALID_SOCKET) {
+                        DWORD tv = static_cast<DWORD>(tmo);
+                        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&tv), sizeof(tv));
+                        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&tv), sizeof(tv));
+                        if (connect(fd, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == 0) {
+                            std::ostringstream req;
+                            req << "POST /predict HTTP/1.1\r\nHost: " << host << ":" << port
+                                << "\r\nContent-Type: application/json\r\nContent-Length: " << bstr.size()
+                                << "\r\nConnection: close\r\n\r\n" << bstr;
+                            std::string rstr = req.str();
+                            send(fd, rstr.data(), static_cast<int>(rstr.size()), 0);
+                            char buf[2048];
+                            int n;
+                            while ((n = recv(fd, buf, sizeof(buf), 0)) > 0) resp.append(buf, static_cast<size_t>(n));
+                        }
+                        closesocket(fd);
+                    }
+                    freeaddrinfo(ai);
+                }
+                WSACleanup();
+            }
+#else
+            if (ep.rfind("unix://", 0) == 0) {
+                std::string sock_path = ep.substr(7);
+                int fd = socket(AF_UNIX, SOCK_STREAM, 0);
                 if (fd >= 0) {
-                    uint32_t tmo = session->engine->config.jepa_timeout_ms ? session->engine->config.jepa_timeout_ms : 50;
                     struct timeval tv{ static_cast<time_t>(tmo / 1000), static_cast<suseconds_t>((tmo % 1000) * 1000) };
                     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-                    if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
-                        std::ostringstream body;
-                        std::string esc_utt;
-                        for (char c : input) {
-                            if (c == '"' || c == '\\') esc_utt.push_back('\\');
-                            esc_utt.push_back(c);
-                        }
-                        body << "{\"graph_id\":\"" << session->graph->graph_id
-                             << "\",\"utterance\":\"" << esc_utt
-                             << "\",\"permitted_candidate_ids\":[";
-                        for (size_t i = 0; i < cand_edges.size(); ++i) {
-                            if (i > 0) body << ",";
-                            body << "\"" << cand_edges[i]->to << "\"";
-                        }
-                        body << "]}";
-                        std::string bstr = body.str();
-                        std::ostringstream req;
-                        req << "POST /predict HTTP/1.1\r\nHost: " << host << ":" << port
-                            << "\r\nContent-Type: application/json\r\nContent-Length: " << bstr.size()
-                            << "\r\nConnection: close\r\n\r\n" << bstr;
-                        std::string rstr = req.str();
-                        send(fd, rstr.data(), rstr.size(), 0);
-                        std::string resp;
-                        char buf[2048];
-                        ssize_t n;
-                        while ((n = recv(fd, buf, sizeof(buf), 0)) > 0) {
-                            resp.append(buf, static_cast<size_t>(n));
-                        }
-                        auto hdr_end = resp.find("\r\n\r\n");
-                        if (hdr_end != std::string::npos) {
-                            gclu::JsonValue jresp;
-                            std::string jerr;
-                            if (gclu::parse_json(resp.substr(hdr_end + 4), jresp, jerr)) {
-                                const auto *cands = jresp.get("candidates");
-                                if (cands && cands->is_array() && !cands->as_array().empty()) {
-                                    const auto &arr = cands->as_array();
-                                    std::string top_node = arr[0].get_string("node_id");
-                                    const auto *cv0 = arr[0].get("confidence");
-                                    double c0 = (cv0 && cv0->is_number()) ? std::get<double>(cv0->data) : 0.0;
-                                    double c1 = 0.0;
-                                    if (arr.size() > 1) {
-                                        const auto *cv1 = arr[1].get("confidence");
-                                        if (cv1 && cv1->is_number()) c1 = std::get<double>(cv1->data);
-                                    }
-                                    if (c0 >= session->engine->config.jepa_min_conf &&
-                                        (c0 - c1) >= session->engine->config.jepa_min_margin) {
-                                        for (const auto *ce : cand_edges) {
-                                            if (ce->to == top_node) {
-                                                session->current_node_id = ce->to;
-                                                session->node_retries[session->current_node_id] = 0;
-                                                session->last_used_jepa = true;
-                                                session->populate_result_for_current_node(out_result);
-                                                close(fd);
-                                                freeaddrinfo(ai);
-                                                return 0;
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+                    struct sockaddr_un addr{};
+                    addr.sun_family = AF_UNIX;
+                    if (sock_path.size() < sizeof(addr.sun_path)) {
+                        std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path.c_str());
+                        if (connect(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) == 0) {
+                            std::ostringstream req;
+                            req << "POST /predict HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: "
+                                << bstr.size() << "\r\nConnection: close\r\n\r\n" << bstr;
+                            std::string rstr = req.str();
+                            send(fd, rstr.data(), rstr.size(), 0);
+                            char buf[2048];
+                            ssize_t n;
+                            while ((n = recv(fd, buf, sizeof(buf), 0)) > 0) resp.append(buf, static_cast<size_t>(n));
                         }
                     }
                     close(fd);
                 }
-                freeaddrinfo(ai);
+            } else {
+                if (ep.rfind("http://", 0) == 0) ep = ep.substr(7);
+                auto slash = ep.find('/');
+                if (slash != std::string::npos) ep = ep.substr(0, slash);
+                auto colon = ep.find(':');
+                std::string host = (colon == std::string::npos) ? ep : ep.substr(0, colon);
+                std::string port = (colon == std::string::npos) ? "50051" : ep.substr(colon + 1);
+                struct addrinfo hints{}, *ai = nullptr;
+                hints.ai_family = AF_UNSPEC;
+                hints.ai_socktype = SOCK_STREAM;
+                if (getaddrinfo(host.c_str(), port.c_str(), &hints, &ai) == 0 && ai) {
+                    int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+                    if (fd >= 0) {
+                        struct timeval tv{ static_cast<time_t>(tmo / 1000), static_cast<suseconds_t>((tmo % 1000) * 1000) };
+                        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
+                            std::ostringstream req;
+                            req << "POST /predict HTTP/1.1\r\nHost: " << host << ":" << port
+                                << "\r\nContent-Type: application/json\r\nContent-Length: " << bstr.size()
+                                << "\r\nConnection: close\r\n\r\n" << bstr;
+                            std::string rstr = req.str();
+                            send(fd, rstr.data(), rstr.size(), 0);
+                            char buf[2048];
+                            ssize_t n;
+                            while ((n = recv(fd, buf, sizeof(buf), 0)) > 0) resp.append(buf, static_cast<size_t>(n));
+                        }
+                        close(fd);
+                    }
+                    freeaddrinfo(ai);
+                }
+            }
+#endif
+            auto hdr_end = resp.find("\r\n\r\n");
+            if (hdr_end != std::string::npos) {
+                gclu::JsonValue jresp;
+                std::string jerr;
+                if (gclu::parse_json(resp.substr(hdr_end + 4), jresp, jerr)) {
+                    const auto *cands = jresp.get("candidates");
+                    if (cands && cands->is_array() && !cands->as_array().empty()) {
+                        const auto &arr = cands->as_array();
+                        std::string top_node = arr[0].get_string("node_id");
+                        const auto *cv0 = arr[0].get("confidence");
+                        double c0 = (cv0 && cv0->is_number()) ? std::get<double>(cv0->data) : 0.0;
+                        double c1 = 0.0;
+                        if (arr.size() > 1) {
+                            const auto *cv1 = arr[1].get("confidence");
+                            if (cv1 && cv1->is_number()) c1 = std::get<double>(cv1->data);
+                        }
+                        if (c0 >= session->engine->config.jepa_min_conf &&
+                            (c0 - c1) >= session->engine->config.jepa_min_margin) {
+                            for (const auto *ce : cand_edges) {
+                                if (ce->to == top_node) {
+                                    session->current_node_id = ce->to;
+                                    session->node_retries[session->current_node_id] = 0;
+                                    session->last_used_jepa = true;
+                                    session->populate_result_for_current_node(out_result);
+                                    return 0;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-#endif
 
     /* No match: increment retries and route to recovery / escalation if exceeded */
     int &retries = session->node_retries[session->current_node_id];

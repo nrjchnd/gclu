@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import os
+import socketserver
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -8,11 +10,7 @@ from typing import List
 from .predictor import JepaPredictor
 
 
-def create_server(host: str, port: int, index_paths: List[Path], artificial_delay_ms: int = 0) -> ThreadingHTTPServer:
-    predictor = JepaPredictor()
-    for p in index_paths:
-        predictor.load_index(p)
-
+def _make_handler(predictor: JepaPredictor, artificial_delay_ms: int):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -46,7 +44,10 @@ def create_server(host: str, port: int, index_paths: List[Path], artificial_dela
             )
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
             body = json.dumps({
-                "candidates": [{"node_id": c.node_id, "confidence": c.confidence} for c in cands],
+                "candidates": [
+                    {"node_id": c.node_id, "confidence": c.confidence, "raw_similarity": c.raw_similarity}
+                    for c in cands
+                ],
                 "latency_ms": elapsed_ms,
                 "timed_out": False,
             }).encode("utf-8")
@@ -56,4 +57,25 @@ def create_server(host: str, port: int, index_paths: List[Path], artificial_dela
             self.end_headers()
             self.wfile.write(body)
 
-    return ThreadingHTTPServer((host, port), Handler)
+    return Handler
+
+
+def create_server(host: str, port: int, index_paths: List[Path], artificial_delay_ms: int = 0) -> ThreadingHTTPServer:
+    predictor = JepaPredictor()
+    for p in index_paths:
+        predictor.load_index(p)
+    return ThreadingHTTPServer((host, port), _make_handler(predictor, artificial_delay_ms))
+
+
+def create_uds_server(socket_path: Path, index_paths: List[Path], artificial_delay_ms: int = 0):
+    """P8-09: Unix Domain Socket HTTP server for low-latency local sidecar mode."""
+    predictor = JepaPredictor()
+    for p in index_paths:
+        predictor.load_index(p)
+    if socket_path.exists():
+        os.unlink(socket_path)
+
+    class UnixHTTPServer(socketserver.ThreadingUnixStreamServer):
+        pass
+
+    return UnixHTTPServer(str(socket_path), _make_handler(predictor, artificial_delay_ms))

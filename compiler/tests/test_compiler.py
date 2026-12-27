@@ -123,3 +123,29 @@ def test_static_verifier_rejects_unreachable_and_unbounded_loop() -> None:
     assert not report.passed
     assert any("Unreachable node 'n_orphan'" in e for e in report.errors)
     assert any("Unbounded self-loop at 'n_orphan'" in e for e in report.errors)
+
+
+def test_static_verifier_rejects_ambiguous_edges_and_api_compile() -> None:
+    from fastapi.testclient import TestClient
+    from gclu_compiler.api import api
+
+    root = Path(__file__).resolve().parents[2]
+    data = json.loads((root / "modules" / "examples" / "restaurant-booking.gclu.json").read_text(encoding="utf-8"))
+    # Create an ambiguous duplicate exact expression at same priority
+    data["edges"].append({
+        "id": "e_ambig",
+        "from": "n_greet",
+        "to": "n_escalate",
+        "priority": 10,
+        "expressions": {"exact": ["book"]},
+    })
+    ir_bad = CompiledGraphIR.model_validate(data)
+    rep = verify_graph_static(ir_bad)
+    assert not rep.passed
+    assert any("Ambiguous exact expression 'book'" in e for e in rep.errors)
+
+    client = TestClient(api)
+    good_data = json.loads((root / "modules" / "examples" / "restaurant-booking.gclu.json").read_text(encoding="utf-8"))
+    resp = client.post("/compile", json={"graph": good_data, "kb_markdown": ["# Bistro\nBook tables"], "call_utterances": ["book a table"]})
+    assert resp.status_code == 200
+    assert resp.json()["passed"] is True

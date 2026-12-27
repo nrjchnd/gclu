@@ -66,6 +66,29 @@ def verify_graph_static(graph: CompiledGraphIR) -> VerificationReport:
     if not has_recovery:
         warnings.append("Graph has no recovery node")
 
+    # P8-10: Detect overlapping exact/dtmf rules across outgoing edges of the same node
+    seen_exact: dict[tuple[str, int, str], str] = {}
+    seen_dtmf: dict[tuple[str, int, str], str] = {}
+    for edge in graph.edges:
+        for ex in edge.expressions.exact:
+            key = (edge.from_node, edge.priority, ex.strip().lower())
+            if key in seen_exact:
+                errors.append(
+                    f"Ambiguous exact expression '{ex}' at node '{edge.from_node}' "
+                    f"between edges '{seen_exact[key]}' and '{edge.id}'"
+                )
+            else:
+                seen_exact[key] = edge.id
+        for d in edge.expressions.dtmf:
+            key = (edge.from_node, edge.priority, d.strip())
+            if key in seen_dtmf:
+                errors.append(
+                    f"Ambiguous DTMF '{d}' at node '{edge.from_node}' "
+                    f"between edges '{seen_dtmf[key]}' and '{edge.id}'"
+                )
+            else:
+                seen_dtmf[key] = edge.id
+
     return VerificationReport(passed=len(errors) == 0, errors=errors, warnings=warnings)
 
 

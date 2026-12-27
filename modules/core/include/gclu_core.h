@@ -56,6 +56,7 @@ typedef struct {
 /* Engine lifecycle (loads and verifies immutable .gclu.json graphs) */
 GCLU_API gclu_engine_t *gclu_engine_create(const gclu_runtime_config_t *config);
 GCLU_API int            gclu_engine_load_graph_file(gclu_engine_t *engine, const char *path, const char *expected_sha256);
+GCLU_API int            gclu_engine_activate_revision(gclu_engine_t *engine, const char *tenant_id, const char *graph_id, const char *revision);
 GCLU_API void           gclu_engine_destroy(gclu_engine_t *engine);
 
 /* Session lifecycle (pinned to the graph revision active at session start) */

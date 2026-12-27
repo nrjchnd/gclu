@@ -12,11 +12,13 @@ from .indexer import embed_text
 class CandidatePrediction:
     node_id: str
     confidence: float
+    raw_similarity: float = 0.0
 
 
 class JepaPredictor:
-    def __init__(self) -> None:
+    def __init__(self, min_raw_similarity: float = 0.22) -> None:
         self.indexes: Dict[str, dict] = {}
+        self.min_raw_similarity = min_raw_similarity
 
     def load_index(self, index_path: Path) -> None:
         idx = json.loads(index_path.read_text(encoding="utf-8"))
@@ -46,13 +48,21 @@ class JepaPredictor:
         if not raw_scores:
             return []
 
-        # Temperature-scaled softmax over permitted candidates
-        temp = 0.12
+        # P8-08: OOD raw-similarity floor prevents softmax from boosting unrelated speech
         max_s = max(s for _, s in raw_scores)
+        if max_s < self.min_raw_similarity:
+            return []
+
+        temp = 0.12
         exps = [(nid, math.exp((s - max_s) / temp)) for nid, s in raw_scores]
         total = sum(e for _, e in exps) or 1.0
+        sim_map = dict(raw_scores)
         ranked = [
-            CandidatePrediction(node_id=nid, confidence=round(e / total, 4))
+            CandidatePrediction(
+                node_id=nid,
+                confidence=round(e / total, 4),
+                raw_similarity=round(sim_map[nid], 4),
+            )
             for nid, e in exps
         ]
         ranked.sort(key=lambda c: c.confidence, reverse=True)

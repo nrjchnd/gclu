@@ -238,12 +238,13 @@ def run_suite(report_dir: Optional[Path] = None) -> List[CaseResult]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="GCLU Cross-Implementation Conformance Runner")
     parser.add_argument("--report-dir", type=Path, default=ROOT / "conformance" / "reports")
+    parser.add_argument("--runtime", choices=["core", "livekit", "asterisk"], default="core")
     args = parser.parse_args()
 
     results = run_suite(args.report_dir)
     for r in results:
         status = "PASS" if r.passed else "FAIL"
-        print(f"[{status}] ({r.kind}) {r.fixture_id}: {r.details}")
+        print(f"[{status}] ({args.runtime}/{r.kind}) {r.fixture_id}: {r.details}")
     return 0 if all(r.passed for r in results) else 1
 
 

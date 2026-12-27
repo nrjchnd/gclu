@@ -132,6 +132,13 @@ def run_jepa_eval(lib_path: Path) -> dict:
         lib.gclu_session_end(sess)
         lib.gclu_engine_destroy(eng_dead)
 
+        # P8-08: OOD rejection test (unrelated speech must return 0 candidates)
+        from gclu_jepa.predictor import JepaPredictor
+        pred = JepaPredictor(min_raw_similarity=0.22)
+        pred.load_index(idx_path)
+        ood_cands = pred.predict("restaurant-booking", "quantum entanglement superconductor", ["n_collect_party_size", "n_escalate"])
+        assert ood_cands == [], f"Expected OOD speech to be rejected, got {ood_cands}"
+
     return {
         "total": len(HELD_OUT_CASES),
         "jepa_matched": matched,

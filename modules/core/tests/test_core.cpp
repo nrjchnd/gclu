@@ -116,10 +116,60 @@ static void test_retry_recovery_and_escalation() {
     std::printf("[PASS] test_retry_recovery_and_escalation\n");
 }
 
+static void test_subgraph_guards_and_rollback() {
+    const char *sg_path = "/tmp/gclu_test_subgraph.json";
+#if defined(_WIN32)
+    sg_path = "gclu_test_subgraph.json";
+#endif
+    {
+        std::ofstream ofs(sg_path, std::ios::binary);
+        ofs << R"JSON({
+  "spec_version": "0.3",
+  "graph_id": "sg-demo",
+  "revision": "1.0",
+  "tenant_id": "t1",
+  "entry_node": "n_call_sg",
+  "entities": { "age": { "type": "integer", "pattern": "^[0-9]+$" } },
+  "nodes": {
+    "n_call_sg": { "kind": "subgraph", "subgraph_id": "sg_entry", "prompt": "Entering subgraph" },
+    "sg_entry": { "kind": "collect", "prompt": "Enter age" },
+    "sg_done": { "kind": "terminal", "prompt": "Subgraph done" },
+    "n_adult": { "kind": "terminal", "prompt": "Adult verified" },
+    "n_minor": { "kind": "terminal", "prompt": "Minor" }
+  },
+  "edges": [
+    { "id": "e_sg", "from": "sg_entry", "to": "sg_done", "extract_entities": ["age"], "guards": ["entity_present('age')"] },
+    { "id": "e_ret_adult", "from": "n_call_sg", "to": "n_adult", "priority": 10, "guards": ["age >= 18 && age != 999"] },
+    { "id": "e_ret_minor", "from": "n_call_sg", "to": "n_minor", "priority": 20 }
+  ]
+})JSON";
+    }
+
+    gclu_engine_t *engine = gclu_engine_create(nullptr);
+    assert(gclu_engine_load_graph_file(engine, sg_path, nullptr) == 0);
+    assert(gclu_engine_activate_revision(engine, "t1", "sg-demo", "1.0") == 0);
+    assert(gclu_engine_activate_revision(engine, "t1", "sg-demo", "missing") != 0);
+
+    gclu_session_t *sess = gclu_session_start(engine, "t1", "sg-demo", "sg-1");
+    gclu_turn_result_t res{};
+    assert(gclu_session_step(sess, GCLU_INPUT_EVENT, "session.start", &res) == 0);
+    assert(std::string(res.current_node_id) == "sg_entry");
+
+    assert(gclu_session_step(sess, GCLU_INPUT_SPEECH, "25", &res) == 0);
+    assert(res.outcome == GCLU_OUTCOME_TERMINAL);
+    assert(std::string(res.current_node_id) == "n_adult");
+
+    gclu_session_end(sess);
+    gclu_engine_destroy(engine);
+    std::remove(sg_path);
+    std::printf("[PASS] test_subgraph_guards_and_rollback\n");
+}
+
 int main() {
     test_restaurant_booking_flow();
     test_order_status_and_recovery();
     test_retry_recovery_and_escalation();
+    test_subgraph_guards_and_rollback();
     std::printf("All gclu_core unit tests passed.\n");
     return 0;
 }

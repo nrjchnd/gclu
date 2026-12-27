@@ -9,9 +9,12 @@ from livekit_gclu_worker import run_livekit_room_turns
 
 
 def test_livekit_worker_restaurant_booking() -> None:
-    lib = Path("/tmp/p7_core_build/libgclu_core.so")
-    if not lib.exists():
-        lib = ROOT / "modules" / "core" / "build" / "gclu_core.dll"
+    candidates = [
+        ROOT / "modules" / "core" / "build" / "libgclu_core.so",
+        ROOT / "modules" / "core" / "build" / "gclu_core.dll",
+        Path("/tmp/p7_core_build/libgclu_core.so"),
+    ]
+    lib = next((c for c in candidates if c.exists()), candidates[0])
     gpath = ROOT / "modules" / "examples" / "restaurant-booking.gclu.json"
     visited = run_livekit_room_turns(
         lib, gpath, "demo-bistro", "restaurant-booking",
