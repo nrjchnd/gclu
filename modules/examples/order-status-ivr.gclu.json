@@ -1,0 +1,81 @@
+{
+  "spec_version": "0.3",
+  "graph_id": "order-status-ivr",
+  "revision": "2026.12.27-1",
+  "tenant_id": "demo-retail",
+  "locale": "en-AU",
+  "entry_node": "n_welcome",
+  "entities": {
+    "order_id": {
+      "type": "identifier",
+      "pattern": "^[0-9]{6,8}$",
+      "dtmf_pattern": "^[0-9]{6,8}$"
+    }
+  },
+  "actions": {
+    "act_lookup_order": {
+      "type": "http_api",
+      "endpoint": "https://api.example.local/v1/orders/{order_id}",
+      "method": "GET",
+      "required_entities": ["order_id"],
+      "timeout_ms": 1500,
+      "max_retries": 1
+    }
+  },
+  "nodes": {
+    "n_welcome": {
+      "kind": "collect",
+      "prompt": "Welcome to Demo Retail. Please say or enter your 6 to 8 digit order number.",
+      "barge_in": true,
+      "max_retries": 2,
+      "semantic_summary": "Collect numeric order identifier via speech or DTMF"
+    },
+    "n_lookup": {
+      "kind": "action",
+      "action_id": "act_lookup_order",
+      "semantic_summary": "Query order status API"
+    },
+    "n_report_status": {
+      "kind": "terminal",
+      "prompt": "Your order {order_id} is currently {action.status}. Thank you for calling.",
+      "semantic_summary": "Deliver order status and end call"
+    },
+    "n_not_found": {
+      "kind": "recovery",
+      "prompt": "We could not find order {order_id}. Please re-enter your order number.",
+      "semantic_summary": "Handle missing order or API failure"
+    }
+  },
+  "edges": [
+    {
+      "id": "e_order_captured",
+      "from": "n_welcome",
+      "to": "n_lookup",
+      "priority": 10,
+      "extract_entities": ["order_id"],
+      "guards": ["entity_present('order_id')"]
+    },
+    {
+      "id": "e_lookup_ok",
+      "from": "n_lookup",
+      "to": "n_report_status",
+      "priority": 10,
+      "guards": ["action_success == true"]
+    },
+    {
+      "id": "e_lookup_fail",
+      "from": "n_lookup",
+      "to": "n_not_found",
+      "priority": 20,
+      "guards": ["action_success == false"]
+    },
+    {
+      "id": "e_retry_order",
+      "from": "n_not_found",
+      "to": "n_lookup",
+      "priority": 10,
+      "extract_entities": ["order_id"],
+      "guards": ["entity_present('order_id')"]
+    }
+  ]
+}

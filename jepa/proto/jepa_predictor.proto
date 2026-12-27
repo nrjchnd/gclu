@@ -1,0 +1,37 @@
+syntax = "proto3";
+
+package gclu.jepa.v1;
+
+service JepaPredictor {
+  rpc Predict (PredictRequest) returns (PredictResponse);
+  rpc Health (HealthRequest) returns (HealthResponse);
+}
+
+message PredictRequest {
+  string graph_id = 1;
+  string revision = 2;
+  string current_node_id = 3;
+  string utterance = 4;
+  repeated string permitted_candidate_ids = 5;
+  map<string, string> context_entities = 6;
+  uint32 deadline_ms = 7;
+}
+
+message CandidateScore {
+  string node_id = 1;
+  string edge_id = 2;
+  float confidence = 3;
+}
+
+message PredictResponse {
+  repeated CandidateScore candidates = 1;
+  float latency_ms = 2;
+  bool timed_out = 3;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  string status = 1;
+  repeated string loaded_graphs = 2;
+}

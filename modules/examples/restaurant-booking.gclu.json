@@ -1,0 +1,163 @@
+{
+  "spec_version": "0.3",
+  "graph_id": "restaurant-booking",
+  "revision": "2026.12.27-1",
+  "tenant_id": "demo-bistro",
+  "locale": "en-AU",
+  "entry_node": "n_greet",
+  "entities": {
+    "party_size": {
+      "type": "integer",
+      "pattern": "^[1-9][0-9]?$",
+      "dtmf_pattern": "^[1-9]$"
+    },
+    "reservation_time": {
+      "type": "time",
+      "pattern": "^([0-9]{1,2})(:[0-9]{2})?\\s*(am|pm)?$"
+    }
+  },
+  "actions": {
+    "act_book_table": {
+      "type": "http_api",
+      "endpoint": "https://api.example.local/v1/reservations",
+      "method": "POST",
+      "required_entities": ["party_size", "reservation_time"],
+      "timeout_ms": 2000,
+      "max_retries": 1
+    },
+    "act_transfer_host": {
+      "type": "transfer",
+      "endpoint": "sip:host@demo-bistro.local",
+      "timeout_ms": 5000
+    }
+  },
+  "nodes": {
+    "n_greet": {
+      "kind": "entry",
+      "prompt": "Welcome to Demo Bistro. Would you like to book a table or speak to the host?",
+      "barge_in": true,
+      "semantic_summary": "Greeting and top-level intent selection between table booking and host"
+    },
+    "n_collect_party_size": {
+      "kind": "collect",
+      "prompt": "How many guests will be dining?",
+      "barge_in": true,
+      "max_retries": 2,
+      "semantic_summary": "Collect party size (number of guests) for the table reservation"
+    },
+    "n_collect_time": {
+      "kind": "collect",
+      "prompt": "What time would you like your table for?",
+      "barge_in": true,
+      "max_retries": 2,
+      "semantic_summary": "Collect preferred dining reservation time from caller"
+    },
+    "n_confirm_booking": {
+      "kind": "decision",
+      "prompt": "Confirming a table for {party_size} at {reservation_time}. Should I book that now?",
+      "barge_in": true,
+      "semantic_summary": "Confirm party size and reservation time before executing booking API"
+    },
+    "n_exec_book": {
+      "kind": "action",
+      "action_id": "act_book_table",
+      "semantic_summary": "Execute restaurant table reservation API"
+    },
+    "n_done": {
+      "kind": "terminal",
+      "prompt": "Your table is booked for {party_size} at {reservation_time}. We look forward to seeing you.",
+      "semantic_summary": "Successful restaurant reservation completion"
+    },
+    "n_recover": {
+      "kind": "recovery",
+      "prompt": "I did not catch that. Please try again, or press 0 to speak with the host.",
+      "semantic_summary": "Clarification and DTMF fallback for unresolved input"
+    },
+    "n_escalate": {
+      "kind": "terminal",
+      "action_id": "act_transfer_host",
+      "prompt": "Transferring you to the host stand now.",
+      "semantic_summary": "Human host escalation"
+    }
+  },
+  "edges": [
+    {
+      "id": "e_greet_book",
+      "from": "n_greet",
+      "to": "n_collect_party_size",
+      "priority": 10,
+      "expressions": {
+        "exact": ["book", "book a table", "make a reservation", "reserve a table"],
+        "synonyms": ["reservation", "table", "dining"],
+        "dtmf": ["1"]
+      }
+    },
+    {
+      "id": "e_greet_transfer",
+      "from": "n_greet",
+      "to": "n_escalate",
+      "priority": 20,
+      "expressions": {
+        "exact": ["host", "staff", "operator", "human"],
+        "dtmf": ["0"]
+      }
+    },
+    {
+      "id": "e_party_captured",
+      "from": "n_collect_party_size",
+      "to": "n_collect_time",
+      "priority": 10,
+      "extract_entities": ["party_size"],
+      "guards": ["entity_present('party_size')"]
+    },
+    {
+      "id": "e_time_captured",
+      "from": "n_collect_time",
+      "to": "n_confirm_booking",
+      "priority": 10,
+      "extract_entities": ["reservation_time"],
+      "guards": ["entity_present('reservation_time')"]
+    },
+    {
+      "id": "e_confirm_yes",
+      "from": "n_confirm_booking",
+      "to": "n_exec_book",
+      "priority": 10,
+      "expressions": {
+        "exact": ["yes", "confirm", "correct"],
+        "dtmf": ["1"]
+      }
+    },
+    {
+      "id": "e_confirm_change",
+      "from": "n_confirm_booking",
+      "to": "n_collect_time",
+      "priority": 20,
+      "expressions": {
+        "exact": ["no", "change", "different time"],
+        "dtmf": ["2"]
+      }
+    },
+    {
+      "id": "e_book_ok",
+      "from": "n_exec_book",
+      "to": "n_done",
+      "priority": 10,
+      "guards": ["action_success == true"]
+    },
+    {
+      "id": "e_book_fail",
+      "from": "n_exec_book",
+      "to": "n_escalate",
+      "priority": 20,
+      "guards": ["action_success == false"]
+    },
+    {
+      "id": "e_recover_escalate",
+      "from": "n_recover",
+      "to": "n_escalate",
+      "priority": 10,
+      "expressions": { "dtmf": ["0"] }
+    }
+  ]
+}

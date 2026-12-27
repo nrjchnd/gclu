@@ -1,0 +1,85 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://gclu.dev/schema/v0.3/gclu-graph.schema.json",
+  "title": "GCLU Compiled Conversation Graph",
+  "type": "object",
+  "required": ["spec_version", "graph_id", "revision", "tenant_id", "entry_node", "nodes", "edges"],
+  "properties": {
+    "spec_version": { "type": "string", "const": "0.3" },
+    "graph_id": { "type": "string" },
+    "revision": { "type": "string" },
+    "tenant_id": { "type": "string" },
+    "locale": { "type": "string", "default": "en-AU" },
+    "entry_node": { "type": "string" },
+    "entities": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "type": "string", "enum": ["string", "integer", "number", "boolean", "date", "time", "enum", "identifier"] },
+          "pattern": { "type": "string" },
+          "values": { "type": "array", "items": { "type": "string" } },
+          "dtmf_pattern": { "type": "string" }
+        }
+      }
+    },
+    "actions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type", "timeout_ms"],
+        "properties": {
+          "type": { "type": "string", "enum": ["http_api", "db_query", "transfer", "notify", "internal"] },
+          "endpoint": { "type": "string" },
+          "method": { "type": "string" },
+          "required_entities": { "type": "array", "items": { "type": "string" } },
+          "timeout_ms": { "type": "integer", "minimum": 100 },
+          "max_retries": { "type": "integer", "minimum": 0, "default": 1 }
+        }
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["entry", "decision", "collect", "clarify", "action", "subgraph", "recovery", "terminal"] },
+          "prompt": { "type": "string" },
+          "audio_ref": { "type": "string" },
+          "barge_in": { "type": "boolean", "default": true },
+          "max_retries": { "type": "integer", "minimum": 0, "default": 2 },
+          "action_id": { "type": "string" },
+          "subgraph_id": { "type": "string" },
+          "semantic_summary": { "type": "string", "description": "Used at compile time to precompute JEPA target embeddings" }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "from", "to"],
+        "properties": {
+          "id": { "type": "string" },
+          "from": { "type": "string" },
+          "to": { "type": "string" },
+          "priority": { "type": "integer", "default": 100 },
+          "expressions": {
+            "type": "object",
+            "properties": {
+              "exact": { "type": "array", "items": { "type": "string" } },
+              "synonyms": { "type": "array", "items": { "type": "string" } },
+              "patterns": { "type": "array", "items": { "type": "string" } },
+              "dtmf": { "type": "array", "items": { "type": "string" } }
+            }
+          },
+          "extract_entities": { "type": "array", "items": { "type": "string" } },
+          "guards": { "type": "array", "items": { "type": "string" } },
+          "requires_confirmation": { "type": "boolean", "default": false }
+        }
+      }
+    }
+  }
+}
