@@ -1,0 +1,248 @@
+{
+  "annotations": { "list": [] },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": true,
+  "panels": [
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 4, "w": 4, "x": 0, "y": 0 },
+      "id": 1,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [{ "expr": "gclu_calls_started_total", "refId": "A" }],
+      "title": "Total Calls Started",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 4, "y": 0 },
+      "id": 2,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "green" } } },
+      "targets": [{ "expr": "gclu_calls_outcome_total{outcome=\"completed\"}", "refId": "A" }],
+      "title": "Completed Bookings (n_done)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 9, "y": 0 },
+      "id": 3,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "blue" } } },
+      "targets": [{ "expr": "gclu_calls_outcome_total{outcome=\"transferred\"}", "refId": "A" }],
+      "title": "Host Transfers (n_escalate)",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 14, "y": 0 },
+      "id": 4,
+      "options": { "colorMode": "value", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "purple" } } },
+      "targets": [{ "expr": "gclu_jepa_fallback_total", "refId": "A" }],
+      "title": "JEPA Fallback Turns",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 4, "w": 5, "x": 19, "y": 0 },
+      "id": 5,
+      "options": { "colorMode": "background", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": {
+        "defaults": {
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "orange", "value": 1 },
+              { "color": "red", "value": 5 }
+            ]
+          }
+        }
+      },
+      "targets": [{ "expr": "(sum(gclu_estimate_breaches_total) or vector(0)) + (gclu_jepa_estimate_breaches_total or vector(0)) + (sipp_estimate_breaches_total or vector(0))", "refId": "A" }],
+      "title": "Total Estimate Breaches",
+      "type": "stat"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "id": 6,
+      "targets": [
+        { "expr": "sipp_target_rate_cps", "legendFormat": "SIPp Target Rate (CPS)", "refId": "A" },
+        { "expr": "sipp_call_rate_cps", "legendFormat": "SIPp Actual Rate (CPS)", "refId": "B" },
+        { "expr": "rate(gclu_calls_started_total[15s])", "legendFormat": "Asterisk GCLU Call Rate (CPS)", "refId": "C" }
+      ],
+      "title": "Call Rate Progression (Calls/sec)",
+      "type": "timeseries",
+      "fieldConfig": { "defaults": { "unit": "cps" } }
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "id": 7,
+      "targets": [
+        { "expr": "gclu_calls_active", "legendFormat": "Asterisk Active Calls", "refId": "A" },
+        { "expr": "sipp_active_calls", "legendFormat": "SIPp Active Calls", "refId": "B" },
+        { "expr": "rate(gclu_calls_outcome_total{outcome=\"completed\"}[15s])", "legendFormat": "Completed / sec", "refId": "C" },
+        { "expr": "rate(gclu_calls_outcome_total{outcome=\"transferred\"}[15s])", "legendFormat": "Transferred / sec", "refId": "D" },
+        { "expr": "rate(gclu_calls_outcome_total{outcome=\"failed\"}[15s])", "legendFormat": "Failed / sec", "refId": "E" }
+      ],
+      "title": "Call Handling Progress & Concurrency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 12 },
+      "id": 8,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "µs",
+          "custom": {
+            "thresholdsStyle": { "mode": "line" }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1000 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(gclu_core_turn_latency_us_bucket[1m])) by (le))", "legendFormat": "Core p50 (µs)", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(gclu_core_turn_latency_us_bucket[1m])) by (le))", "legendFormat": "Core p95 (µs)", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum(rate(gclu_core_turn_latency_us_bucket[1m])) by (le))", "legendFormat": "Core p99 (µs)", "refId": "C" }
+      ],
+      "title": "Deterministic Core Turn Latency vs 1,000 µs Estimate",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 12 },
+      "id": 9,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "thresholdsStyle": { "mode": "line" }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 50 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(gclu_jepa_latency_ms_bucket[1m])) by (le))", "legendFormat": "JEPA p50 (ms)", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(gclu_jepa_latency_ms_bucket[1m])) by (le))", "legendFormat": "JEPA p95 (ms)", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum(rate(gclu_jepa_latency_ms_bucket[1m])) by (le))", "legendFormat": "JEPA p99 (ms)", "refId": "C" }
+      ],
+      "title": "JEPA Prediction Latency vs 50 ms Deadline",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 20 },
+      "id": 10,
+      "targets": [
+        { "expr": "gclu_estimate_breaches_total{kind=\"core_turn_latency\"}", "legendFormat": "Core Turn > 1ms", "refId": "A" },
+        { "expr": "gclu_estimate_breaches_total{kind=\"jepa_deadline\"}", "legendFormat": "JEPA > 50ms", "refId": "B" },
+        { "expr": "gclu_estimate_breaches_total{kind=\"action_latency\"}", "legendFormat": "HTTP Action > 200ms", "refId": "C" },
+        { "expr": "gclu_estimate_breaches_total{kind=\"call_duration\"}", "legendFormat": "Call Duration > 10s", "refId": "D" },
+        { "expr": "sipp_estimate_breaches_total", "legendFormat": "SIPp Setup > 200ms", "refId": "E" },
+        { "expr": "gclu_calls_outcome_total{outcome=\"failed\"}", "legendFormat": "Failed Calls", "refId": "F" }
+      ],
+      "title": "Where We Are Falling Outside Estimates (Breaches & Failures)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 20 },
+      "id": 11,
+      "fieldConfig": { "defaults": { "unit": "ms" } },
+      "targets": [
+        { "expr": "sipp_response_time_ms", "legendFormat": "SIPp INVITE->200 OK (ms)", "refId": "A" },
+        { "expr": "rate(gclu_action_latency_ms_sum[15s]) / clamp_min(rate(gclu_actions_total{status=\"ok\"}[15s]), 1)", "legendFormat": "HTTP Action Avg (ms)", "refId": "B" }
+      ],
+      "title": "SIPp Call Setup & HTTP Action Latency (ms)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 28 },
+      "id": 12,
+      "fieldConfig": {
+        "defaults": {
+          "unit": "dB",
+          "custom": { "thresholdsStyle": { "mode": "line" } },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "red", "value": null },
+              { "color": "green", "value": 20 }
+            ]
+          }
+        }
+      },
+      "targets": [
+        { "expr": "gclu_media_snr_db", "legendFormat": "RTP Waveform SNR (dB, target >= 20)", "refId": "A" },
+        { "expr": "gclu_media_ncc * 100", "legendFormat": "Waveform Correlation (% NCC, target >= 90%)", "refId": "B" }
+      ],
+      "title": "Call Quality: RTP Waveform SNR (dB) & Correlation (%)",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 28 },
+      "id": 13,
+      "targets": [
+        { "expr": "rate(gclu_media_frames_rx_total[15s])", "legendFormat": "Inbound RTP Voice Frames/s", "refId": "A" },
+        { "expr": "rate(gclu_media_prompts_tx_total[15s])", "legendFormat": "Outbound Audio Prompts/s", "refId": "B" },
+        { "expr": "gclu_media_quality_ok", "legendFormat": "Media Quality Pass (1=OK, 0=Fail)", "refId": "C" }
+      ],
+      "title": "Call Quality: RTP Media Frame Rate & Pass Status",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 36 },
+      "id": 14,
+      "targets": [
+        { "expr": "gclu_ws_connections_active", "legendFormat": "Active wss:// Connections", "refId": "A" },
+        { "expr": "rate(gclu_ws_frames_rx_total[15s])", "legendFormat": "WS Frames RX/s", "refId": "B" },
+        { "expr": "rate(gclu_ws_frames_tx_total[15s])", "legendFormat": "WS Frames TX/s", "refId": "C" },
+        { "expr": "gclu_ws_backpressure_drops_total", "legendFormat": "Backpressure Drops", "refId": "D" }
+      ],
+      "title": "WebSocket (wss://) Gateway: Connections, Frames & Backpressure",
+      "type": "timeseries"
+    },
+    {
+      "datasource": { "type": "prometheus", "uid": "Prometheus" },
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 36 },
+      "id": 15,
+      "fieldConfig": { "defaults": { "unit": "µs" } },
+      "targets": [
+        { "expr": "histogram_quantile(0.50, sum(rate(gclu_ws_turn_latency_us_bucket[1m])) by (le))", "legendFormat": "WS Turn p50 (µs)", "refId": "A" },
+        { "expr": "histogram_quantile(0.95, sum(rate(gclu_ws_turn_latency_us_bucket[1m])) by (le))", "legendFormat": "WS Turn p95 (µs)", "refId": "B" },
+        { "expr": "histogram_quantile(0.99, sum(rate(gclu_ws_turn_latency_us_bucket[1m])) by (le))", "legendFormat": "WS Turn p99 (µs)", "refId": "C" }
+      ],
+      "title": "WebSocket (wss://) Turn Latency (µs)",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "2s",
+  "schemaVersion": 39,
+  "tags": ["gclu", "asterisk", "sipp", "jepa"],
+  "templating": { "list": [] },
+  "time": { "from": "now-15m", "to": "now" },
+  "title": "GCLU Asterisk + SIPp + JEPA Live Benchmark",
+  "uid": "gclu-asterisk-overview"
+}

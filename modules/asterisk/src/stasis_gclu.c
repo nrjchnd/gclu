@@ -111,12 +111,38 @@ int stasis_gclu_dispatch_event(stasis_gclu_app_t *app, const stasis_bus_event_t 
     publish_turn_to_stasis(app, evt->channel_id, &res);
 
     if (res.outcome == GCLU_OUTCOME_ACTION) {
-        char resp[1024] = "{\"ok\":true}";
-        int ok = 1;
-        if (app->sink.http_action) {
-            ok = (app->sink.http_action("POST", res.action_id ? res.action_id : "", "{}", 2000, resp, sizeof(resp)) == 0);
+        gclu_action_descriptor_t desc;
+        memset(&desc, 0, sizeof(desc));
+        char resp[1024] = "{}";
+        gclu_action_status_t status = GCLU_ACTION_STATUS_REJECTED;
+        int desc_rc = gclu_session_get_action_descriptor(slot->session, GCLU_ACTION_ABI_V1, &desc);
+        if (desc_rc == GCLU_OK && desc.authorized && app->sink.http_action) {
+            const char *target = (desc.endpoint && desc.endpoint[0] != '\0')
+                                     ? desc.endpoint
+                                     : (desc.action_id ? desc.action_id : "");
+            if (app->sink.http_action(
+                    desc.method ? desc.method : "POST",
+                    target,
+                    desc.payload_json ? desc.payload_json : "{}",
+                    (int)(desc.timeout_ms ? desc.timeout_ms : 2000),
+                    resp,
+                    sizeof(resp)) == 0) {
+                status = GCLU_ACTION_STATUS_CONFIRMED;
+            }
         }
-        if (gclu_session_action_result(slot->session, ok, resp, &res) != 0) return -1;
+        /* Re-check slot activity in case hangup cancelled the session during dispatch. */
+        if (!slot->active || !slot->session) return -1;
+        if (desc.operation_id && desc.operation_id[0] != '\0') {
+            gclu_action_result_v2_t v2 = {
+                .struct_version = GCLU_ACTION_ABI_V1,
+                .operation_id = desc.operation_id,
+                .status = status,
+                .payload_json = resp
+            };
+            if (gclu_session_submit_action_result(slot->session, &v2, &res) != 0) return -1;
+        } else {
+            if (gclu_session_action_result(slot->session, status == GCLU_ACTION_STATUS_CONFIRMED ? 1 : 0, resp, &res) != 0) return -1;
+        }
         publish_turn_to_stasis(app, evt->channel_id, &res);
     }
     return 0;

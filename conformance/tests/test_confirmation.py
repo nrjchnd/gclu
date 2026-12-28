@@ -213,3 +213,42 @@ def test_requires_confirmation_rejects_invalid_bool_at_load(tmp_path):
         assert lib.gclu_engine_load_graph_file(engine, str(path).encode(), None) == -3
     finally:
         lib.gclu_engine_destroy(engine)
+
+
+def test_confirmation_invalidated_when_entity_changes_before_confirm(tmp_path):
+    """Changing an entity invalidates prior state and requires fresh consent for the new generation."""
+    lib = load_core_lib()
+    graph = json.loads((ROOT / "modules/examples/restaurant-booking.gclu.json").read_text())
+    next(e for e in graph["edges"] if e["id"] == "e_confirm_yes")["requires_confirmation"] = True
+    engine, session = _load_session(lib, tmp_path, graph)
+    try:
+        _reach_confirmation(lib, session)
+        assert _step(lib, session, 0, "no") == ("n_collect_time", 0)
+        # Unclear input during replacement cannot confirm stale time or dispatch.
+        assert _step(lib, session, 0, "yes") == ("n_collect_time", 0)
+        # Providing a new valid time reaches confirmation with updated generation.
+        assert _step(lib, session, 0, "seven pm") == ("n_confirm_booking", 0)
+        assert lib.gclu_session_get_entity(session, b"reservation_time") is not None
+        assert _step(lib, session, 0, "yes") == ("n_exec_book", 1)
+    finally:
+        lib.gclu_session_end(session)
+        lib.gclu_engine_destroy(engine)
+
+
+def test_confirmation_rejects_unconfirmed_bypass_with_absent_required_entity(tmp_path):
+    """An action requiring entities cannot be dispatched without required fields even on non-confirm edges."""
+    lib = load_core_lib()
+    graph = json.loads((ROOT / "modules/examples/restaurant-booking.gclu.json").read_text())
+    graph["edges"].append({
+        "id": "e_bypass",
+        "from": "n_greet",
+        "to": "n_exec_book",
+        "expressions": {"exact": ["bypass"]},
+    })
+    engine, session = _load_session(lib, tmp_path, graph)
+    try:
+        assert _step(lib, session, 2, "session.start") == ("n_greet", 0)
+        assert _step(lib, session, 0, "bypass") == ("n_greet", 0)
+    finally:
+        lib.gclu_session_end(session)
+        lib.gclu_engine_destroy(engine)

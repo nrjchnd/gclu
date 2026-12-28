@@ -1,0 +1,21 @@
+{
+  "metrics_port": 9101,
+  "jepa": {
+    "endpoint": "http://jepa:8090",
+    "timeout_ms": 50,
+    "min_conf": 0.72,
+    "min_margin": 0.15
+  },
+  "estimates": {
+    "core_turn_us": 1000,
+    "jepa_turn_us": 50000,
+    "action_ms": 200,
+    "call_total_ms": 10000
+  },
+  "routes": {
+    "demo-bistro": {
+      "graph_path": "/etc/asterisk/gclu/restaurant-booking.gclu.json",
+      "call_total_ms": 10000
+    }
+  }
+}

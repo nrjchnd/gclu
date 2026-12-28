@@ -1,0 +1,127 @@
+services:
+  compiler-graph-host:
+    build:
+      context: ../..
+      dockerfile: benchmarks/asterisk/Dockerfile.graph-host
+    volumes:
+      - ./compiler_data:/app/data
+    ports:
+      - "8070:8070"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8070/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  mock-reservation-api:
+    image: python:3.11-slim
+    volumes:
+      - ./mock_api.py:/app/mock_api.py:ro
+    command: ["python", "-u", "/app/mock_api.py"]
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  jepa:
+    build:
+      context: ../..
+      dockerfile: benchmarks/asterisk/Dockerfile.jepa
+    ports:
+      - "8090:8090"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  asterisk:
+    build:
+      context: ../..
+      dockerfile: benchmarks/asterisk/Dockerfile.asterisk
+    depends_on:
+      mock-reservation-api:
+        condition: service_healthy
+      jepa:
+        condition: service_healthy
+    environment:
+      GCLU_CONFIG_FILE: /etc/asterisk/gclu/gclu.config.json
+    ports:
+      - "5060:5060/udp"
+      - "9101:9101"
+    volumes:
+      - ./media_capture:/tmp/gclu_media
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:9101/metrics"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  sipp:
+    build:
+      context: ../..
+      dockerfile: benchmarks/asterisk/Dockerfile.sipp
+    depends_on:
+      asterisk:
+        condition: service_healthy
+    environment:
+      ASTERISK_HOST: asterisk
+      ASTERISK_PORT: "5060"
+      SIPP_METRICS_PORT: "9102"
+      SIPP_ESTIMATE_SETUP_MS: "200.0"
+    volumes:
+      - ./media_capture:/tmp/gclu_media:ro
+      - ./media:/app/media:ro
+    ports:
+      - "9102:9102"
+
+  prometheus:
+    image: prom/prometheus:latest
+    depends_on:
+      - asterisk
+      - jepa
+      - sipp
+      - websocket
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+
+  websocket:
+    build:
+      context: ../..
+      dockerfile: benchmarks/websocket/Dockerfile
+    depends_on:
+      mock-reservation-api:
+        condition: service_healthy
+      jepa:
+        condition: service_healthy
+    environment:
+      GCLU_GRAPH_PATH: /src/modules/examples/restaurant-booking.gclu.json
+      GCLU_JEPA_ENDPOINT: http://jepa:8090
+      GCLU_JEPA_TIMEOUT_MS: "50"
+      GCLU_WS_TOKEN: gclu-dev-token
+      GCLU_WS_TENANT: demo-bistro
+      GCLU_WS_TLS_CERT: /etc/gclu/cert.pem
+      GCLU_WS_TLS_KEY: /etc/gclu/key.pem
+      GCLU_WS_PORT: "8443"
+    ports:
+      - "8443:8443"
+
+  grafana:
+    image: grafana/grafana:latest
+    depends_on:
+      - prometheus
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/gclu-asterisk-overview.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"

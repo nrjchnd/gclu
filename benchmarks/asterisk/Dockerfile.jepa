@@ -1,0 +1,9 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+COPY jepa/src /app/jepa/src
+COPY modules/examples/restaurant-booking.gclu.json /app/examples/restaurant-booking.gclu.json
+COPY benchmarks/asterisk/jepa_service.py /app/jepa_service.py
+
+EXPOSE 8090
+CMD ["python", "-u", "/app/jepa_service.py"]

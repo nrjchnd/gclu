@@ -1,0 +1,291 @@
+{
+  "spec_version": "0.3",
+  "graph_id": "clinic-appointment",
+  "revision": "2026.12.28-baseline-1",
+  "tenant_id": "demo-clinic",
+  "locale": "en-AU",
+  "entry_node": "n_greet",
+  "entities": {
+    "appt_day": {
+      "type": "string",
+      "pattern": "^(monday|tuesday|wednesday|thursday|friday|[1-5])$",
+      "dtmf_pattern": "^[1-5]$"
+    },
+    "appt_slot": {
+      "type": "string",
+      "pattern": "^(morning|afternoon|[1-2])$",
+      "dtmf_pattern": "^[1-2]$"
+    }
+  },
+  "actions": {
+    "act_book_appt": {
+      "type": "http_api",
+      "endpoint": "http://mock-reservation-api:8080/v1/appointments",
+      "method": "POST",
+      "required_entities": [
+        "appt_day",
+        "appt_slot"
+      ],
+      "timeout_ms": 2000,
+      "max_retries": 1
+    },
+    "act_transfer_nurse": {
+      "type": "transfer",
+      "endpoint": "sip:nurse@demo-clinic.local",
+      "required_entities": [],
+      "timeout_ms": 5000,
+      "max_retries": 1
+    }
+  },
+  "nodes": {
+    "n_greet": {
+      "kind": "entry",
+      "prompt": "Welcome to Demo Clinic. Would you like to book an appointment or speak to a nurse?",
+      "barge_in": true,
+      "max_retries": 2,
+      "semantic_summary": "Greeting and intent selection between appointment booking and nurse triage"
+    },
+    "n_collect_day": {
+      "kind": "collect",
+      "prompt": "Which weekday would you like your appointment?",
+      "barge_in": true,
+      "max_retries": 2,
+      "semantic_summary": "Collect preferred weekday for clinic appointment"
+    },
+    "n_collect_slot": {
+      "kind": "collect",
+      "prompt": "Would you prefer morning or afternoon?",
+      "barge_in": true,
+      "max_retries": 2,
+      "semantic_summary": "Collect morning or afternoon appointment time slot"
+    },
+    "n_confirm": {
+      "kind": "decision",
+      "prompt": "Confirming your appointment on {appt_day} ({appt_slot}). Should I book that?",
+      "barge_in": true,
+      "max_retries": 2,
+      "semantic_summary": "Confirm weekday and time slot before booking"
+    },
+    "n_exec_book": {
+      "kind": "action",
+      "barge_in": true,
+      "max_retries": 2,
+      "action_id": "act_book_appt",
+      "semantic_summary": "Execute clinic appointment booking API"
+    },
+    "n_done": {
+      "kind": "terminal",
+      "prompt": "Your appointment is booked for {appt_day} ({appt_slot}).",
+      "barge_in": true,
+      "max_retries": 2,
+      "semantic_summary": "Successful appointment booking completion"
+    },
+    "n_recover": {
+      "kind": "recovery",
+      "prompt": "I did not catch that. Please try again or press 0 for the nurse.",
+      "barge_in": true,
+      "max_retries": 2,
+      "semantic_summary": "Clarification and DTMF fallback for unresolved input"
+    },
+    "n_escalate": {
+      "kind": "terminal",
+      "prompt": "Transferring you to the triage nurse now.",
+      "barge_in": true,
+      "max_retries": 2,
+      "action_id": "act_transfer_nurse",
+      "semantic_summary": "Human nurse triage escalation"
+    }
+  },
+  "edges": [
+    {
+      "id": "e_greet_book",
+      "from": "n_greet",
+      "to": "n_collect_day",
+      "priority": 10,
+      "expressions": {
+        "exact": [
+          "appointment",
+          "book",
+          "book an appointment"
+        ],
+        "synonyms": [
+          "doctor",
+          "schedule",
+          "visit"
+        ],
+        "patterns": [],
+        "dtmf": [
+          "1"
+        ]
+      },
+      "extract_entities": [],
+      "clear_entities": [],
+      "guards": [],
+      "requires_confirmation": false
+    },
+    {
+      "id": "e_greet_nurse",
+      "from": "n_greet",
+      "to": "n_escalate",
+      "priority": 20,
+      "expressions": {
+        "exact": [
+          "nurse",
+          "operator",
+          "speak to a nurse",
+          "triage"
+        ],
+        "synonyms": [],
+        "patterns": [],
+        "dtmf": [
+          "0"
+        ]
+      },
+      "extract_entities": [],
+      "clear_entities": [],
+      "guards": [],
+      "requires_confirmation": false
+    },
+    {
+      "id": "e_day_ok",
+      "from": "n_collect_day",
+      "to": "n_collect_slot",
+      "priority": 10,
+      "expressions": {
+        "exact": [],
+        "synonyms": [],
+        "patterns": [],
+        "dtmf": []
+      },
+      "extract_entities": [
+        "appt_day"
+      ],
+      "clear_entities": [],
+      "guards": [
+        "entity_present('appt_day')",
+        "entity_fresh('appt_day')"
+      ],
+      "requires_confirmation": false
+    },
+    {
+      "id": "e_slot_ok",
+      "from": "n_collect_slot",
+      "to": "n_confirm",
+      "priority": 10,
+      "expressions": {
+        "exact": [],
+        "synonyms": [],
+        "patterns": [],
+        "dtmf": []
+      },
+      "extract_entities": [
+        "appt_slot"
+      ],
+      "clear_entities": [],
+      "guards": [
+        "entity_present('appt_slot')",
+        "entity_fresh('appt_slot')"
+      ],
+      "requires_confirmation": false
+    },
+    {
+      "id": "e_confirm_yes",
+      "from": "n_confirm",
+      "to": "n_exec_book",
+      "priority": 10,
+      "expressions": {
+        "exact": [
+          "confirm",
+          "correct",
+          "yes"
+        ],
+        "synonyms": [],
+        "patterns": [],
+        "dtmf": [
+          "1"
+        ]
+      },
+      "extract_entities": [],
+      "clear_entities": [],
+      "guards": [],
+      "requires_confirmation": false
+    },
+    {
+      "id": "e_confirm_no",
+      "from": "n_confirm",
+      "to": "n_collect_slot",
+      "priority": 20,
+      "expressions": {
+        "exact": [
+          "change",
+          "no"
+        ],
+        "synonyms": [],
+        "patterns": [],
+        "dtmf": [
+          "2"
+        ]
+      },
+      "extract_entities": [],
+      "clear_entities": [
+        "appt_slot"
+      ],
+      "guards": [],
+      "requires_confirmation": false
+    },
+    {
+      "id": "e_book_ok",
+      "from": "n_exec_book",
+      "to": "n_done",
+      "priority": 10,
+      "expressions": {
+        "exact": [],
+        "synonyms": [],
+        "patterns": [],
+        "dtmf": []
+      },
+      "extract_entities": [],
+      "clear_entities": [],
+      "guards": [
+        "action_success == true"
+      ],
+      "requires_confirmation": false
+    },
+    {
+      "id": "e_book_fail",
+      "from": "n_exec_book",
+      "to": "n_escalate",
+      "priority": 20,
+      "expressions": {
+        "exact": [],
+        "synonyms": [],
+        "patterns": [],
+        "dtmf": []
+      },
+      "extract_entities": [],
+      "clear_entities": [],
+      "guards": [
+        "action_success == false"
+      ],
+      "requires_confirmation": false
+    },
+    {
+      "id": "e_recover_0",
+      "from": "n_recover",
+      "to": "n_escalate",
+      "priority": 10,
+      "expressions": {
+        "exact": [],
+        "synonyms": [],
+        "patterns": [],
+        "dtmf": [
+          "0"
+        ]
+      },
+      "extract_entities": [],
+      "clear_entities": [],
+      "guards": [],
+      "requires_confirmation": false
+    }
+  ]
+}

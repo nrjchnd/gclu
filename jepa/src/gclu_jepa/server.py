@@ -35,12 +35,18 @@ def _make_handler(predictor: JepaPredictor, artificial_delay_ms: int):
             if artificial_delay_ms > 0:
                 time.sleep(artificial_delay_ms / 1000.0)
             length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 65536:
+                self.send_response(413 if length > 65536 else 400)
+                self.end_headers()
+                return
             req = json.loads(self.rfile.read(length).decode("utf-8"))
             t0 = time.perf_counter()
             cands = predictor.predict(
                 graph_id=req["graph_id"],
                 utterance=req["utterance"],
                 permitted_candidate_ids=req.get("permitted_candidate_ids", []),
+                tenant_id=req.get("tenant_id", ""),
+                revision=req.get("revision", ""),
             )
             elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 3)
             body = json.dumps({

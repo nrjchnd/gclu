@@ -53,6 +53,7 @@ int main(void) {
     char status[256];
 
     GCLU_CHECK(res_gclu_init(NULL) == 0);
+    GCLU_CHECK(gclu_engine_set_write_policy(res_gclu_engine(), 1) == 0);
     snprintf(path, sizeof(path), "%s/restaurant-booking.gclu.json", GCLU_EXAMPLES_DIR);
     GCLU_CHECK(res_gclu_load_graph(path, NULL) == 0);
     res_gclu_cli_status(status, sizeof(status));
@@ -96,6 +97,7 @@ int main(void) {
     fclose(fp);
 
     gclu_engine_t *st_eng = gclu_engine_create(NULL);
+    GCLU_CHECK(gclu_engine_set_write_policy(st_eng, 1) == 0);
     gclu_resolver_config_t rcfg = { .source_kind = GCLU_SOURCE_FILE, .config_file_path = cfg_path };
     stasis_bus_sink_t sink = { .publish_stasis_topic = on_stasis, .ari_play = on_play, .http_action = mock_http };
     stasis_gclu_app_t *st_app = stasis_gclu_create(st_eng, &rcfg, &sink, NULL);

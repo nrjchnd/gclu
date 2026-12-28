@@ -108,8 +108,33 @@ bool http_get_raw(const std::string &url, int timeout_ms, std::string &out_body)
 
     auto sep = resp.find("\r\n\r\n");
     if (sep == std::string::npos) return false;
+    std::string status_line = resp.substr(0, resp.find("\r\n"));
+    if (status_line.find(" 200 ") == std::string::npos && status_line.find(" 2") == std::string::npos) {
+        return false;
+    }
     out_body = resp.substr(sep + 4);
+    if (out_body.size() > 2 * 1024 * 1024) return false;
     return !out_body.empty();
+}
+
+bool is_safe_path_component(const char *v) {
+    if (!v || v[0] == '\0') return false;
+    std::string s(v);
+    if (s == "." || s == "..") return false;
+    return s.find_first_of("/\\:{}") == std::string::npos;
+}
+
+bool validate_graph_identity(const std::string &raw_json, const gclu_call_attrs_t *attrs) {
+    gclu::JsonValue gv;
+    std::string err;
+    if (!gclu::parse_json(raw_json, gv, err) || !gv.is_object()) return false;
+    std::string g_tenant = gv.get_string("tenant_id");
+    if (g_tenant.empty()) g_tenant = gv.get_string("tenant");
+    if (!attrs->tenant || attrs->tenant[0] == '\0' || g_tenant != attrs->tenant) return false;
+    if (attrs->graph_id && attrs->graph_id[0] != '\0') {
+        if (gv.get_string("graph_id") != attrs->graph_id) return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -120,20 +145,34 @@ GCLU_API int gclu_expand_template(const char *tmpl, const gclu_call_attrs_t *att
     if (!tmpl || !attrs || !out_buf || out_sz == 0) return -1;
     std::string res(tmpl);
     bool is_url = (res.rfind("http://", 0) == 0 || res.rfind("https://", 0) == 0);
-    auto enc = [is_url](const char *v) -> std::string {
+    auto enc = [is_url](const char *v, bool *ok) -> std::string {
         std::string s = v ? v : "";
-        return is_url ? url_encode(s) : s;
+        if (is_url) return url_encode(s);
+        if (!s.empty() && !is_safe_path_component(s.c_str())) {
+            *ok = false;
+        }
+        return s;
     };
-    res = replace_var(res, "did", enc(attrs->did));
-    res = replace_var(res, "ani", enc(attrs->ani));
-    res = replace_var(res, "tenant", enc(attrs->tenant));
-    res = replace_var(res, "graph", enc(attrs->graph_id));
-    res = replace_var(res, "call_id", enc(attrs->call_id));
+    bool safe = true;
+    auto sub = [&](const std::string &key, const char *val) {
+        std::string ph = "{" + key + "}";
+        if (res.find(ph) != std::string::npos) {
+            res = replace_var(res, key, enc(val, &safe));
+        }
+    };
+    sub("did", attrs->did);
+    sub("ani", attrs->ani);
+    sub("tenant", attrs->tenant);
+    sub("graph", attrs->graph_id);
+    sub("call_id", attrs->call_id);
     for (size_t i = 0; i < attrs->header_count; ++i) {
         if (attrs->header_keys && attrs->header_keys[i]) {
-            res = replace_var(res, std::string("header.") + attrs->header_keys[i],
-                              enc(attrs->header_vals ? attrs->header_vals[i] : ""));
+            sub(std::string("header.") + attrs->header_keys[i],
+                attrs->header_vals ? attrs->header_vals[i] : "");
         }
+    }
+    if (!safe || res.find('{') != std::string::npos || res.find('}') != std::string::npos) {
+        return -1;
     }
     if (res.size() >= out_sz) return -1;
     std::memcpy(out_buf, res.c_str(), res.size() + 1);
@@ -141,7 +180,7 @@ GCLU_API int gclu_expand_template(const char *tmpl, const gclu_call_attrs_t *att
 }
 
 GCLU_API int gclu_resolve_and_load_graph(gclu_engine_t *engine, const gclu_resolver_config_t *cfg, const gclu_call_attrs_t *attrs) {
-    if (!engine || !cfg || !attrs) return -1;
+    if (!engine || !cfg || !attrs || !attrs->tenant || attrs->tenant[0] == '\0') return -1;
 
     if (cfg->source_kind == GCLU_SOURCE_FILE) {
         if (!cfg->config_file_path) return -1;
@@ -165,7 +204,13 @@ GCLU_API int gclu_resolve_and_load_graph(gclu_engine_t *engine, const gclu_resol
         if (graph_path.empty()) return -1;
         char expanded[1024];
         if (gclu_expand_template(graph_path.c_str(), attrs, expanded, sizeof(expanded)) != 0) return -1;
-        return gclu_engine_load_graph_file(engine, expanded, nullptr);
+        std::ifstream gfs(expanded, std::ios::binary);
+        if (!gfs) return -1;
+        std::ostringstream gss;
+        gss << gfs.rdbuf();
+        std::string raw_graph = gss.str();
+        if (!validate_graph_identity(raw_graph, attrs)) return -1;
+        return gclu_engine_load_graph_memory(engine, raw_graph.data(), raw_graph.size(), nullptr);
     }
 
     if (cfg->source_kind == GCLU_SOURCE_DB) {
@@ -173,8 +218,21 @@ GCLU_API int gclu_resolve_and_load_graph(gclu_engine_t *engine, const gclu_resol
         char buf[65536] = {0};
         int is_json = 0;
         if (cfg->db_lookup(cfg->db_ctx, attrs, buf, sizeof(buf), &is_json) != 0) return -1;
-        if (is_json) return gclu_engine_load_graph_memory(engine, buf, std::strlen(buf), nullptr);
-        return gclu_engine_load_graph_file(engine, buf, nullptr);
+        size_t blen = 0;
+        while (blen < sizeof(buf) && buf[blen] != '\0') ++blen;
+        if (blen == sizeof(buf) || blen == 0) return -1;
+        std::string raw_graph;
+        if (is_json) {
+            raw_graph.assign(buf, blen);
+        } else {
+            std::ifstream gfs(buf, std::ios::binary);
+            if (!gfs) return -1;
+            std::ostringstream gss;
+            gss << gfs.rdbuf();
+            raw_graph = gss.str();
+        }
+        if (!validate_graph_identity(raw_graph, attrs)) return -1;
+        return gclu_engine_load_graph_memory(engine, raw_graph.data(), raw_graph.size(), nullptr);
     }
 
     if (cfg->source_kind == GCLU_SOURCE_HTTP) {
@@ -183,6 +241,7 @@ GCLU_API int gclu_resolve_and_load_graph(gclu_engine_t *engine, const gclu_resol
         if (gclu_expand_template(cfg->url_template, attrs, url, sizeof(url)) != 0) return -1;
         std::string body;
         if (!http_get_raw(url, cfg->http_timeout_ms, body)) return -1;
+        if (!validate_graph_identity(body, attrs)) return -1;
         return gclu_engine_load_graph_memory(engine, body.data(), body.size(), nullptr);
     }
 

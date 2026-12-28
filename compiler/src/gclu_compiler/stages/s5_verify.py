@@ -54,11 +54,14 @@ def verify_graph_static(graph: CompiledGraphIR) -> VerificationReport:
         if node.action_id and node.action_id not in graph.actions:
             errors.append(f"Node '{nid}' references unknown action '{node.action_id}'")
 
-    # Subgraph calls participate in reachability and cycle analysis even when
-    # they are not ordinary user edges. Track them separately so the SCC pass
-    # can recognize automatic recursion without treating implicit transitions
-    # as missing (and therefore non-automatic) edges.
+    # Subgraph calls and implicit recovery/escalation participate in reachability
+    # and cycle analysis even when they are not ordinary user edges.
     implicit_transitions: set[tuple[str, str]] = set()
+    recovery_node_id = next((nid for nid, n in graph.nodes.items() if n.kind == "recovery"), None)
+    escalate_node_id = next(
+        (nid for nid, n in graph.nodes.items() if n.kind == "terminal" and n.action_id),
+        None,
+    )
     for nid, node in graph.nodes.items():
         if node.kind == "subgraph":
             if not node.subgraph_id or node.subgraph_id not in graph.nodes:
@@ -68,6 +71,36 @@ def verify_graph_static(graph: CompiledGraphIR) -> VerificationReport:
                     adjacency[nid].append(node.subgraph_id)
                     reverse[node.subgraph_id].append(nid)
                 implicit_transitions.add((nid, node.subgraph_id))
+                # Model implicit return from any terminal reachable inside the subgraph back to caller
+                if any(e.from_node == nid for e in graph.edges):
+                    sub_seen = {node.subgraph_id}
+                    sub_q = [node.subgraph_id]
+                    while sub_q:
+                        cur_sub = sub_q.pop()
+                        if graph.nodes[cur_sub].kind == "terminal":
+                            if nid not in adjacency[cur_sub]:
+                                adjacency[cur_sub].append(nid)
+                                reverse[nid].append(cur_sub)
+                            implicit_transitions.add((cur_sub, nid))
+                        for e in graph.edges:
+                            if e.from_node == cur_sub and e.to_node in graph.nodes and e.to_node not in sub_seen:
+                                sub_seen.add(e.to_node)
+                                sub_q.append(e.to_node)
+
+    # Implicit recovery on retry exhaustion (non-automatic, requires user turns)
+    non_automatic_implicit: set[tuple[str, str]] = set()
+    if recovery_node_id:
+        for nid, node in graph.nodes.items():
+            if node.kind != "recovery" and any(e.from_node == nid for e in graph.edges):
+                if recovery_node_id not in adjacency[nid]:
+                    adjacency[nid].append(recovery_node_id)
+                    reverse[recovery_node_id].append(nid)
+                non_automatic_implicit.add((nid, recovery_node_id))
+        if escalate_node_id:
+            if escalate_node_id not in adjacency[recovery_node_id]:
+                adjacency[recovery_node_id].append(escalate_node_id)
+                reverse[escalate_node_id].append(recovery_node_id)
+            non_automatic_implicit.add((recovery_node_id, escalate_node_id))
 
     reachable = {graph.entry_node}
     pending = [graph.entry_node]
@@ -123,7 +156,9 @@ def verify_graph_static(graph: CompiledGraphIR) -> VerificationReport:
             for target in adjacency[source]:
                 if target in members:
                     edges = edge_by_pair.get((source, target), [])
-                    if (source, target) not in implicit_transitions and (
+                    if (source, target) in non_automatic_implicit:
+                        automatic = False
+                    elif (source, target) not in implicit_transitions and (
                         not edges or any(
                             e.expressions.exact or e.expressions.synonyms or e.expressions.patterns
                             or e.expressions.dtmf or e.guards
@@ -146,7 +181,7 @@ def verify_graph_static(graph: CompiledGraphIR) -> VerificationReport:
     if not has_terminal:
         errors.append("Graph has no terminal node")
 
-    # A terminal node or successful transfer action is a valid completion.
+    # A terminal node, recovery endpoint, or successful transfer action is a valid completion.
     can_finish = {nid for nid, node in graph.nodes.items() if node.kind in ("terminal", "recovery")}
     can_finish.update(
         nid for nid, node in graph.nodes.items()

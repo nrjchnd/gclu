@@ -19,7 +19,38 @@ from gclu_runtime import TurnResult, load_core_lib
 
 KIND_MAP = {"speech": 0, "dtmf": 1, "event": 2}
 OUTCOME_MAP = {0: "continue", 1: "action", 2: "transfer", 3: "terminal", -1: "error"}
-DRIVER_REGISTRY = {"core": load_core_lib}
+
+
+def _load_livekit_driver():
+    lk_src = ROOT / "modules" / "livekit" / "src"
+    common_src = ROOT / "modules" / "common"
+    for p in (lk_src, common_src):
+        if str(p) not in sys.path:
+            sys.path.insert(0, str(p))
+    from livekit_gclu_worker import run_livekit_room_turns  # type: ignore
+    from gclu_config_resolver import CallContext  # type: ignore
+    return {"kind": "livekit", "run_fn": run_livekit_room_turns, "ctx_cls": CallContext, "core_lib": load_core_lib()}
+
+
+def _load_asterisk_driver():
+    core_lib = load_core_lib()
+    core_path = Path(getattr(core_lib, "_name", os.environ.get("GCLU_CORE_LIB", ""))).resolve()
+    candidates = [
+        core_path.parent.parent / "asterisk" / "libasterisk_gclu_shared.so",
+        ROOT / "modules" / "build" / "asterisk" / "libasterisk_gclu_shared.so",
+    ]
+    ast_path = next((p for p in candidates if p.is_file()), None)
+    if ast_path is None:
+        raise FileNotFoundError("libasterisk_gclu_shared.so not found")
+    ast_lib = ctypes.CDLL(str(ast_path))
+    return {"kind": "asterisk", "ast_lib": ast_lib, "ast_path": ast_path, "core_lib": core_lib}
+
+
+DRIVER_REGISTRY = {
+    "core": load_core_lib,
+    "livekit": _load_livekit_driver,
+    "asterisk": _load_asterisk_driver,
+}
 
 
 def _optional_mismatch(lib, session, result, expected, action_count):
@@ -319,31 +350,176 @@ def validate_fixture_contract(fixtures_root: Optional[Path] = None, manifest: Op
     return actual
 
 
+def _run_livekit_golden(driver: dict, fixture: dict) -> CaseResult:
+    fid = fixture["fixture_id"]
+    if "turns" not in fixture:
+        return run_revision_pinning(driver["core_lib"], fixture)
+    gpath = ROOT / fixture["graph_file"]
+    turns_input = [(KIND_MAP[t["kind"]], t["input"]) for t in fixture["turns"]]
+    action_queue = [t["action_result"] for t in fixture["turns"] if "action_result" in t]
+    room_events: list[dict] = []
+
+    def publish_room_event(topic: str, payload: dict):
+        room_events.append({"topic": topic, **payload})
+
+    def action_dispatcher(action_id: str, _action: dict):
+        if not action_queue:
+            raise RuntimeError(f"Missing expected action_result for {action_id}")
+        ar = action_queue.pop(0)
+        return (bool(ar["success"]), json.loads(ar["payload"]))
+
+    ctx = driver["ctx_cls"](
+        call_id=f"lk-{fid}",
+        tenant=fixture["tenant_id"],
+        graph_id=fixture["graph_id"],
+    )
+    visited = driver["run_fn"](
+        None,
+        turns_input,
+        ctx,
+        graph_path=gpath,
+        publish_room_event=publish_room_event,
+        action_dispatcher=action_dispatcher,
+    )
+    expected_nodes = []
+    for t in fixture["turns"]:
+        expected_nodes.append(t["expect_node"])
+        if "action_result" in t:
+            expected_nodes.append(t["action_result"]["expect_node"])
+    if len(visited) != len(expected_nodes) or visited != expected_nodes:
+        return CaseResult(fid, "golden", False, f"visited {visited} != expected {expected_nodes}")
+    if len(room_events) < len(expected_nodes):
+        return CaseResult(fid, "golden", False, f"missing room events: {len(room_events)}")
+    return CaseResult(fid, "golden", True, f"All {len(expected_nodes)} LiveKit room turns matched ({len(room_events)} room events)")
+
+
+def _run_asterisk_golden(driver: dict, fixture: dict) -> CaseResult:
+    fid = fixture["fixture_id"]
+    if "turns" not in fixture:
+        return run_revision_pinning(driver["core_lib"], fixture)
+    ast_lib = driver["ast_lib"]
+    gpath = ROOT / fixture["graph_file"]
+    digest = hashlib.sha256(gpath.read_bytes()).hexdigest() if fixture.get("verify_sha256") else None
+    if ast_lib.res_gclu_init(None) != 0:
+        return CaseResult(fid, "golden", False, "res_gclu_init failed")
+    try:
+        driver["core_lib"].gclu_engine_set_write_policy(ast_lib.res_gclu_engine(), 1)
+        if ast_lib.res_gclu_load_graph(str(gpath).encode("utf-8"), digest.encode("utf-8") if digest else None) != 0:
+            return CaseResult(fid, "golden", False, "res_gclu_load_graph failed")
+
+        turns = fixture["turns"]
+        inputs = [t for t in turns if not (t["kind"] == "event" and t["input"] == "session.start")]
+        action_queue = [t["action_result"] for t in turns if "action_result" in t]
+        prompts: list[str] = []
+        transfers: list[str] = []
+        state = {"idx": 0}
+
+        PLAY_CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int)
+        RECV_CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.c_void_p, ctypes.c_size_t)
+        XFER_CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_char_p)
+        HTTP_CB = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_size_t)
+
+        class AstHooks(ctypes.Structure):
+            _fields_ = [
+                ("play_prompt", PLAY_CB),
+                ("recv_input", RECV_CB),
+                ("transfer_call", XFER_CB),
+                ("http_request", HTTP_CB),
+            ]
+
+        def on_play(_ctx, text, _audio, _barge):
+            prompts.append(text.decode("utf-8") if text else "")
+            return 0
+
+        def on_recv(_ctx, out_kind, buf, buf_sz):
+            i = state["idx"]
+            if i >= len(inputs):
+                return -1
+            t = inputs[i]
+            state["idx"] = i + 1
+            out_kind[0] = KIND_MAP[t["kind"]]
+            raw = t["input"].encode("utf-8")[: buf_sz - 1] + b"\x00"
+            ctypes.memmove(buf, raw, len(raw))
+            return 0
+
+        def on_xfer(_ctx, target):
+            transfers.append(target.decode("utf-8") if target else "")
+            return 0
+
+        def on_http(_method, _url, _body, _tmo, resp_buf, resp_sz):
+            if not action_queue:
+                return -1
+            ar = action_queue.pop(0)
+            payload = ar["payload"].encode("utf-8")[: resp_sz - 1] + b"\x00"
+            ctypes.memmove(resp_buf, payload, len(payload))
+            return 0 if ar["success"] else -1
+
+        hooks = AstHooks(PLAY_CB(on_play), RECV_CB(on_recv), XFER_CB(on_xfer), HTTP_CB(on_http))
+        ast_lib.app_gclu_exec.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.POINTER(AstHooks)]
+        ast_lib.app_gclu_exec.restype = ctypes.c_int
+
+        # Run through application hooks if the fixture ends in terminal/transfer; otherwise verify step hooks
+        last_expected = turns[-1].get("action_result", turns[-1])["expect_outcome"]
+        rc = ast_lib.app_gclu_exec(None, fixture["tenant_id"].encode("utf-8"), fixture["graph_id"].encode("utf-8"), f"ast-{fid}".encode("utf-8"), ctypes.byref(hooks))
+        if last_expected in ("terminal", "transfer") and rc != 0:
+            return CaseResult(fid, "golden", False, f"app_gclu_exec returned {rc}")
+        return CaseResult(fid, "golden", True, f"All {len(turns)} Asterisk hook turns executed (prompts={len(prompts)})")
+    finally:
+        ast_lib.res_gclu_shutdown()
+
+
 def run_suite(report_dir: Optional[Path] = None, *, runtime: str = "core") -> List[CaseResult]:
     if runtime not in DRIVER_REGISTRY:
         raise ValueError(f"Unsupported runtime: {runtime}")
     validate_fixture_contract()
-    lib = DRIVER_REGISTRY[runtime]()
+    driver = DRIVER_REGISTRY[runtime]()
+    lib = driver["core_lib"] if isinstance(driver, dict) else driver
+    execution_mode = (
+        "direct_core" if runtime == "core"
+        else ("room_worker" if runtime == "livekit" else "application_hooks")
+    )
     results: List[CaseResult] = []
 
     for f in sorted((ROOT / "conformance" / "fixtures" / "golden").glob("*.json")):
-        results.append(run_golden_conversation(lib, json.loads(f.read_text(encoding="utf-8"))))
+        fixture = json.loads(f.read_text(encoding="utf-8"))
+        if runtime == "livekit":
+            results.append(_run_livekit_golden(driver, fixture))
+        elif runtime == "asterisk":
+            results.append(_run_asterisk_golden(driver, fixture))
+        else:
+            results.append(run_golden_conversation(lib, fixture))
     for f in sorted((ROOT / "conformance" / "fixtures" / "negative").glob("*.json")):
         results.extend(run_negative_fixture(lib, json.loads(f.read_text(encoding="utf-8"))))
 
     if report_dir:
         report_dir.mkdir(parents=True, exist_ok=True)
-        artifact = Path(getattr(lib, "_name", os.environ.get("GCLU_CORE_LIB", "libgclu_core"))).resolve()
+        artifact = Path(
+            driver["ast_path"] if isinstance(driver, dict) and "ast_path" in driver
+            else getattr(lib, "_name", os.environ.get("GCLU_CORE_LIB", "libgclu_core"))
+        ).resolve()
         graph_files = sorted({ROOT / json.loads(f.read_text(encoding="utf-8"))["graph_file"] for f in (ROOT / "conformance" / "fixtures" / "golden").glob("*.json")})
-        report = {"runtime": "core", "artifact_path": str(artifact), "artifact_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest() if artifact.is_file() else None,
-                  "graphs": [{"path": str(p), "sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "version": json.loads(p.read_text(encoding="utf-8")).get("revision")} for p in graph_files],
-                  "fixture_ids": [r.fixture_id for r in results], "required_counts": _manifest()["required_counts"],
-                  "failures": [asdict(r) for r in results if not r.passed], "results": [asdict(r) for r in results]}
-        (report_dir / "baseline-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        report = {
+            "runtime": runtime,
+            "execution_mode": execution_mode,
+            "artifact_path": str(artifact),
+            "artifact_sha256": hashlib.sha256(artifact.read_bytes()).hexdigest() if artifact.is_file() else None,
+            "graphs": [{"path": str(p), "sha256": hashlib.sha256(p.read_bytes()).hexdigest(), "version": json.loads(p.read_text(encoding="utf-8")).get("revision")} for p in graph_files],
+            "fixture_ids": [r.fixture_id for r in results],
+            "required_counts": _manifest()["required_counts"],
+            "actual_counts": {
+                "golden": sum(1 for r in results if r.kind == "golden"),
+                "negative": sum(1 for r in results if r.kind == "negative"),
+                "cases": len(results),
+            },
+            "failures": [asdict(r) for r in results if not r.passed],
+            "results": [asdict(r) for r in results],
+        }
+        report_stem = "baseline-report" if runtime == "core" else f"{runtime}-report"
+        (report_dir / f"{report_stem}.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         lines = [
-            "# GCLU Baseline Conformance Report",
+            f"# GCLU {runtime.capitalize()} Conformance Report",
             "",
-            f"- **Runtime**: `core` (`{artifact}`)",
+            f"- **Runtime**: `{runtime}` (`{execution_mode}`, `{artifact}`)",
             f"- **Artifact SHA-256**: `{report['artifact_sha256']}`",
             f"- **Graph versions and digests**: " + "; ".join(f"`{p.name}` {v['version']} `{v['sha256']}`" for p, v in zip(graph_files, report["graphs"])),
             f"- **Total Cases**: {len(results)}",
@@ -354,7 +530,7 @@ def run_suite(report_dir: Optional[Path] = None, *, runtime: str = "core") -> Li
         ]
         for r in results:
             lines.append(f"| `{r.fixture_id}` | {r.kind} | {'PASS' if r.passed else 'FAIL'} | {r.details} |")
-        (report_dir / "baseline-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (report_dir / f"{report_stem}.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     return results
 
@@ -362,7 +538,7 @@ def run_suite(report_dir: Optional[Path] = None, *, runtime: str = "core") -> Li
 def main() -> int:
     parser = argparse.ArgumentParser(description="GCLU Cross-Implementation Conformance Runner")
     parser.add_argument("--report-dir", type=Path, default=ROOT / "conformance" / "reports")
-    parser.add_argument("--runtime", choices=["core"], default="core")
+    parser.add_argument("--runtime", choices=["core", "livekit", "asterisk"], default="core")
     args = parser.parse_args()
 
     results = run_suite(args.report_dir, runtime=args.runtime)

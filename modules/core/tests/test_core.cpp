@@ -6,6 +6,8 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 static std::string example_path(const char *filename) {
     return std::string(GCLU_EXAMPLES_DIR) + "/" + filename;
@@ -165,11 +167,53 @@ static void test_subgraph_guards_and_rollback() {
     std::printf("[PASS] test_subgraph_guards_and_rollback\n");
 }
 
+static void test_concurrent_calls_and_revision_pinning_b21() {
+    gclu_engine_t *engine = gclu_engine_create(nullptr);
+    GCLU_CHECK(engine != nullptr);
+
+    std::string base = read_file_str(example_path("restaurant-booking.gclu.json"));
+    GCLU_CHECK(gclu_engine_load_graph_memory(engine, base.data(), base.size(), nullptr) == 0);
+
+    std::vector<std::thread> workers;
+    for (int t = 0; t < 4; ++t) {
+        workers.emplace_back([engine, t]() {
+            for (int iter = 0; iter < 25; ++iter) {
+                std::string cid = "call-" + std::to_string(t) + "-" + std::to_string(iter);
+                gclu_session_t *s = gclu_session_start(engine, "demo-bistro", "restaurant-booking", cid.c_str());
+                GCLU_CHECK(s != nullptr);
+                std::string rev = gclu_session_get_revision(s);
+                gclu_turn_result_t res{};
+                GCLU_CHECK(gclu_session_step(s, GCLU_INPUT_EVENT, "session.start", &res) == 0);
+                GCLU_CHECK(gclu_session_step(s, GCLU_INPUT_SPEECH, "book", &res) == 0);
+                GCLU_CHECK(gclu_session_step(s, GCLU_INPUT_SPEECH, "four", &res) == 0);
+                GCLU_CHECK(std::string(gclu_session_get_entity(s, "party_size")) == "4");
+                GCLU_CHECK(std::string(gclu_session_get_revision(s)) == rev);
+                gclu_session_end(s);
+            }
+        });
+    }
+    std::thread updater([engine, base]() {
+        for (int i = 2; i <= 10; ++i) {
+            std::string mod = base;
+            auto pos = mod.find("2026.12.27-1");
+            if (pos != std::string::npos) {
+                mod.replace(pos, 12, "2026.12.27-" + std::to_string(i));
+            }
+            GCLU_CHECK(gclu_engine_load_graph_memory(engine, mod.data(), mod.size(), nullptr) == 0);
+        }
+    });
+    for (auto &w : workers) w.join();
+    updater.join();
+    gclu_engine_destroy(engine);
+    std::printf("[PASS] test_concurrent_calls_and_revision_pinning_b21\n");
+}
+
 int main() {
     test_restaurant_booking_flow();
     test_order_status_and_recovery();
     test_retry_recovery_and_escalation();
     test_subgraph_guards_and_rollback();
+    test_concurrent_calls_and_revision_pinning_b21();
     std::printf("All gclu_core unit tests passed.\n");
     return 0;
 }

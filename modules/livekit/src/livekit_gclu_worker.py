@@ -40,6 +40,10 @@ def run_livekit_room_turns(
         gdict = resolve_from_http(url_template, ctx)
     elif graph_path:
         gdict = json.loads(graph_path.read_text(encoding="utf-8"))
+        if ctx.tenant and gdict.get("tenant_id") != ctx.tenant:
+            raise ValueError("identity_conflict")
+        if ctx.graph_id and gdict.get("graph_id") != ctx.graph_id:
+            raise ValueError("identity_conflict")
     else:
         raise ValueError("No graph or config source provided")
 

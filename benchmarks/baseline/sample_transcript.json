@@ -1,0 +1,23 @@
+{
+  "tenant_id": "demo-clinic",
+  "graph_id": "clinic-appointment",
+  "revision": "2026.12.28-baseline-1",
+  "locale": "en-AU",
+  "calls": [
+    {
+      "call_id": "sample-call-01",
+      "turns": [
+        {"speaker": "caller", "text": "book an appointment"},
+        {"speaker": "caller", "text": "monday"},
+        {"speaker": "caller", "text": "morning"},
+        {"speaker": "caller", "text": "yes"}
+      ]
+    },
+    {
+      "call_id": "sample-call-02",
+      "turns": [
+        {"speaker": "caller", "text": "speak to a nurse"}
+      ]
+    }
+  ]
+}

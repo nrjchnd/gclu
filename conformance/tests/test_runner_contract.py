@@ -63,8 +63,39 @@ def test_contract_rejects_missing_expectations_and_duplicate_ids(tmp_path: Path)
         validate_fixture_contract(fixtures, {"fixtures": {}, "required_counts": {"golden": 0, "negative": 0, "cases": 0}})
 
 
-def test_driver_registry_only_advertises_core() -> None:
-    assert set(DRIVER_REGISTRY) == {"core"}
+def test_driver_registry_advertises_core_livekit_asterisk() -> None:
+    assert set(DRIVER_REGISTRY) == {"core", "livekit", "asterisk"}
+
+
+def test_per_driver_reports_distinguish_execution_mode(tmp_path: Path) -> None:
+    for runtime, expected_mode, report_name in (
+        ("core", "direct_core", "baseline-report.json"),
+        ("livekit", "room_worker", "livekit-report.json"),
+        ("asterisk", "application_hooks", "asterisk-report.json"),
+    ):
+        results = run_suite(tmp_path, runtime=runtime)
+        assert all(r.passed for r in results), f"{runtime} failed: {[r for r in results if not r.passed]}"
+        data = json.loads((tmp_path / report_name).read_text(encoding="utf-8"))
+        assert data["runtime"] == runtime
+        assert data["execution_mode"] == expected_mode
+        assert data["actual_counts"] == data["required_counts"]
+
+
+def test_adapter_only_failure_leaves_core_green(monkeypatch, tmp_path: Path) -> None:
+    def broken_livekit():
+        raise RuntimeError("worker-only failure")
+
+    def broken_asterisk():
+        raise RuntimeError("hook-only failure")
+
+    monkeypatch.setitem(DRIVER_REGISTRY, "livekit", broken_livekit)
+    monkeypatch.setitem(DRIVER_REGISTRY, "asterisk", broken_asterisk)
+
+    assert all(r.passed for r in run_suite(tmp_path, runtime="core"))
+    with pytest.raises(RuntimeError, match="worker-only failure"):
+        run_suite(tmp_path, runtime="livekit")
+    with pytest.raises(RuntimeError, match="hook-only failure"):
+        run_suite(tmp_path, runtime="asterisk")
 
 
 def test_run_suite_keeps_legacy_default_signature() -> None:

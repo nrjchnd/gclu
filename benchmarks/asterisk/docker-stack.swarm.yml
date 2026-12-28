@@ -1,0 +1,107 @@
+services:
+  compiler-graph-host:
+    image: asterisk-compiler-graph-host:latest
+    volumes:
+      - ./compiler_data:/app/data
+    ports:
+      - "8070:8070"
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+  mock-reservation-api:
+    image: python:3.11-slim
+    volumes:
+      - ./mock_api.py:/app/mock_api.py:ro
+    command: ["python", "-u", "/app/mock_api.py"]
+    deploy:
+      replicas: 2
+      restart_policy:
+        condition: on-failure
+
+  jepa:
+    image: asterisk-jepa:latest
+    deploy:
+      replicas: 2
+      endpoint_mode: vip
+      restart_policy:
+        condition: on-failure
+      update_config:
+        parallelism: 1
+        delay: 5s
+
+  asterisk:
+    image: asterisk-asterisk:latest
+    environment:
+      GCLU_CONFIG_FILE: /etc/asterisk/gclu/gclu.config.json
+    volumes:
+      - ./media_capture:/tmp/gclu_media
+    deploy:
+      replicas: 2
+      endpoint_mode: dnsrr
+      restart_policy:
+        condition: on-failure
+
+  websocket:
+    image: asterisk-websocket:latest
+    environment:
+      GCLU_GRAPH_PATH: /src/modules/examples/restaurant-booking.gclu.json
+      GCLU_JEPA_ENDPOINT: http://jepa:8090
+      GCLU_JEPA_TIMEOUT_MS: "50"
+      GCLU_WS_TOKEN: gclu-dev-token
+      GCLU_WS_TENANT: demo-bistro
+      GCLU_WS_TLS_CERT: /etc/gclu/cert.pem
+      GCLU_WS_TLS_KEY: /etc/gclu/key.pem
+      GCLU_WS_PORT: "8443"
+    ports:
+      - "8443:8443"
+    deploy:
+      replicas: 3
+      endpoint_mode: vip
+      restart_policy:
+        condition: on-failure
+      update_config:
+        parallelism: 1
+        delay: 5s
+
+  sipp:
+    image: asterisk-sipp:latest
+    environment:
+      ASTERISK_HOST: tasks.asterisk
+      ASTERISK_PORT: "5060"
+      SIPP_METRICS_PORT: "9102"
+      SIPP_ESTIMATE_SETUP_MS: "200.0"
+    volumes:
+      - ./media_capture:/tmp/gclu_media:ro
+      - ./media:/app/media:ro
+    ports:
+      - "9102:9102"
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: on-failure
+
+  prometheus:
+    image: prom/prometheus:latest
+    volumes:
+      - ./prometheus.swarm.yml:/etc/prometheus/prometheus.yml:ro
+    ports:
+      - "9090:9090"
+    deploy:
+      replicas: 1
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/gclu-asterisk-overview.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    deploy:
+      replicas: 1

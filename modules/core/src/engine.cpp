@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <limits>
@@ -99,6 +101,7 @@ struct CompiledGraph {
     std::unordered_map<std::string, ActionDef> actions;
     std::unordered_map<std::string, NodeDef> nodes;
     std::vector<EdgeDef> edges;
+    std::unordered_map<std::string, std::vector<size_t>> edges_by_from;
     std::string recovery_node_id;
     std::string escalate_node_id;
 };
@@ -153,15 +156,33 @@ bool contains_phrase(const std::string &text, const std::string &phrase) {
 }
 
 std::string normalise_spoken_numbers(const std::string &norm) {
-    static const std::pair<const char *, const char *> words[] = {
+    static const std::unordered_map<std::string, std::string> words = {
         {"twelve", "12"}, {"eleven", "11"}, {"ten", "10"}, {"nine", "9"},
         {"eight", "8"}, {"seven", "7"}, {"six", "6"}, {"five", "5"},
         {"four", "4"}, {"three", "3"}, {"two", "2"}, {"one", "1"}, {"zero", "0"}
     };
-    std::string res = norm;
-    for (const auto &kv : words) {
-        std::regex re(std::string("\\b") + kv.first + "\\b", std::regex::icase);
-        res = std::regex_replace(res, re, kv.second);
+    std::string res;
+    res.reserve(norm.size());
+    size_t i = 0;
+    while (i < norm.size()) {
+        if (std::isalnum(static_cast<unsigned char>(norm[i]))) {
+            size_t j = i;
+            std::string tok;
+            while (j < norm.size() && std::isalnum(static_cast<unsigned char>(norm[j]))) {
+                tok.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(norm[j]))));
+                ++j;
+            }
+            auto it = words.find(tok);
+            if (it != words.end()) {
+                res.append(it->second);
+            } else {
+                res.append(norm, i, j - i);
+            }
+            i = j;
+        } else {
+            res.push_back(norm[i]);
+            ++i;
+        }
     }
     return res;
 }
@@ -327,6 +348,9 @@ bool parse_graph(const std::string &raw, const std::string &digest, std::shared_
     std::stable_sort(g->edges.begin(), g->edges.end(), [](const EdgeDef &a, const EdgeDef &b) {
         return a.priority < b.priority;
     });
+    for (size_t i = 0; i < g->edges.size(); ++i) {
+        g->edges_by_from[g->edges[i].from].push_back(i);
+    }
 
     out_graph = std::move(g);
     return true;
@@ -337,9 +361,11 @@ bool parse_graph(const std::string &raw, const std::string &digest, std::shared_
 struct gclu_engine {
     gclu_runtime_config_t config{};
     std::string jepa_endpoint_buf;
+    bool allow_writes = false;
     std::mutex mu;
     std::unordered_map<std::string, std::shared_ptr<const CompiledGraph>> active_graphs;
     std::unordered_map<std::string, std::shared_ptr<const CompiledGraph>> revisions;
+    std::unordered_map<std::string, std::vector<std::string>> revision_order;
 };
 
 struct gclu_session {
@@ -349,18 +375,28 @@ struct gclu_session {
     std::string current_node_id;
     std::unordered_map<std::string, std::string> entities;
     std::unordered_set<std::string> fresh_entities;
+    uint64_t entity_generation = 0;
+    uint64_t confirmed_generation = 0;
+    std::string confirmed_action_id;
     std::unordered_map<std::string, std::string> action_fields;
     std::unordered_map<std::string, int> node_retries;
     std::vector<std::string> subgraph_stack;
+    size_t total_turns = 0;
+    bool started = false;
     bool has_action_result = false;
     bool last_action_success = false;
 
-    /* Owned buffers for gclu_turn_result_t string pointers */
+    /* Owned buffers for gclu_turn_result_t and gclu_action_descriptor_t string pointers */
     std::string res_node_id;
     std::string res_prompt;
     std::string res_audio_ref;
     std::string res_action_id;
     std::string res_transfer_target;
+    std::string pending_operation_id;
+    uint64_t operation_seq = 0;
+    std::string desc_method;
+    std::string desc_endpoint;
+    std::string desc_payload_json;
     bool last_used_jepa = false;
 
     std::string render_prompt(const std::string &tmpl) const {
@@ -590,11 +626,34 @@ struct gclu_session {
     }
 
     void populate_result_for_current_node(gclu_turn_result_t *out_result) {
+        constexpr size_t kMaxSubgraphDepth = 16;
+        constexpr size_t kMaxAutoSteps = 32;
+        size_t auto_steps = 0;
         /* P8-02: Enter/exit reusable subgraphs via call stack */
         while (true) {
+            if (auto_steps++ >= kMaxAutoSteps) {
+                if (!graph->recovery_node_id.empty()) {
+                    current_node_id = graph->recovery_node_id;
+                    subgraph_stack.clear();
+                } else if (!graph->escalate_node_id.empty()) {
+                    current_node_id = graph->escalate_node_id;
+                    subgraph_stack.clear();
+                }
+                break;
+            }
             const NodeDef &cur = graph->nodes.at(current_node_id);
             if (cur.kind == "subgraph" && !cur.subgraph_id.empty() &&
                 graph->nodes.find(cur.subgraph_id) != graph->nodes.end()) {
+                if (subgraph_stack.size() >= kMaxSubgraphDepth) {
+                    if (!graph->recovery_node_id.empty()) {
+                        current_node_id = graph->recovery_node_id;
+                        subgraph_stack.clear();
+                    } else if (!graph->escalate_node_id.empty()) {
+                        current_node_id = graph->escalate_node_id;
+                        subgraph_stack.clear();
+                    }
+                    break;
+                }
                 subgraph_stack.push_back(current_node_id);
                 current_node_id = cur.subgraph_id;
                 continue;
@@ -629,7 +688,26 @@ struct gclu_session {
         out_result->used_jepa_fallback = last_used_jepa ? 1 : 0;
 
         if (node.kind == "action" && !node.action_id.empty()) {
+            if (!confirmed_action_id.empty() && confirmed_action_id == node.action_id &&
+                confirmed_generation != entity_generation) {
+                /* Stale confirmation from an earlier entity generation cannot dispatch. */
+                if (!graph->recovery_node_id.empty()) {
+                    current_node_id = graph->recovery_node_id;
+                    const NodeDef &rec = graph->nodes.at(current_node_id);
+                    res_node_id = rec.id;
+                    res_prompt = render_prompt(rec.prompt);
+                    res_audio_ref = rec.audio_ref;
+                    out_result->current_node_id = res_node_id.c_str();
+                    out_result->response_text = res_prompt.c_str();
+                    out_result->audio_ref = res_audio_ref.empty() ? nullptr : res_audio_ref.c_str();
+                    out_result->outcome = GCLU_OUTCOME_CONTINUE;
+                    return;
+                }
+            }
             res_action_id = node.action_id;
+            ++operation_seq;
+            pending_operation_id = graph->tenant_id + ":" + graph->graph_id + ":" + graph->revision + ":" +
+                                   call_id + ":" + std::to_string(operation_seq);
             out_result->action_id = res_action_id.c_str();
             out_result->outcome = GCLU_OUTCOME_ACTION;
         } else if (node.kind == "terminal") {
@@ -654,40 +732,90 @@ struct gclu_session {
 extern "C" {
 
 GCLU_API gclu_engine_t *gclu_engine_create(const gclu_runtime_config_t *config) {
-    auto *e = new gclu_engine();
-    if (config) {
-        e->config = *config;
-        if (config->jepa_endpoint) {
-            e->jepa_endpoint_buf = config->jepa_endpoint;
-            e->config.jepa_endpoint = e->jepa_endpoint_buf.c_str();
+    try {
+        auto *e = new gclu_engine();
+        if (config) {
+            e->config = *config;
+            if (config->jepa_endpoint) {
+                e->jepa_endpoint_buf = config->jepa_endpoint;
+                e->config.jepa_endpoint = e->jepa_endpoint_buf.c_str();
+            }
+        } else {
+            e->config.jepa_timeout_ms = 50;
+            e->config.jepa_min_conf = 0.72f;
+            e->config.jepa_min_margin = 0.15f;
         }
-    } else {
-        e->config.jepa_timeout_ms = 50;
-        e->config.jepa_min_conf = 0.72f;
-        e->config.jepa_min_margin = 0.15f;
+        return e;
+    } catch (...) {
+        return nullptr;
     }
-    return e;
+}
+
+static int load_or_stage_graph_memory(gclu_engine_t *engine, const char *json_utf8, size_t len, const char *expected_sha256, bool activate) {
+    if (!engine || !json_utf8 || len == 0) return GCLU_ERR_INVALID;
+    try {
+        std::string raw(json_utf8, len);
+
+        std::string digest = gclu::sha256_hex(raw);
+        if (expected_sha256 && expected_sha256[0] != '\0') {
+            std::string exp = normalise_text(expected_sha256);
+            if (digest != exp) return GCLU_ERR_DIGEST;
+        }
+
+        std::shared_ptr<CompiledGraph> g;
+        if (!parse_graph(raw, digest, g)) return GCLU_ERR_PARSE;
+
+        std::lock_guard<std::mutex> lock(engine->mu);
+        std::string active_key = g->tenant_id + ":" + g->graph_id;
+        std::string rev_key = active_key + ":" + g->revision;
+        auto existing = engine->revisions.find(rev_key);
+        if (existing != engine->revisions.end()) {
+            if (existing->second->sha256 != digest) {
+                /* Immutable revision: reject changed bytes under an existing revision. */
+                return GCLU_ERR_DIGEST;
+            }
+            if (activate) {
+                engine->active_graphs[active_key] = existing->second;
+            }
+            return GCLU_OK;
+        }
+
+        engine->revisions[rev_key] = g;
+        auto &order = engine->revision_order[active_key];
+        order.push_back(rev_key);
+        constexpr size_t kMaxRetainedRevisions = 16;
+        auto active_it = engine->active_graphs.find(active_key);
+        std::shared_ptr<const CompiledGraph> active_ptr = (active_it != engine->active_graphs.end()) ? active_it->second : nullptr;
+        while (order.size() > kMaxRetainedRevisions) {
+            bool evicted = false;
+            for (auto it = order.begin(); it != order.end(); ++it) {
+                auto rev_it = engine->revisions.find(*it);
+                if (rev_it == engine->revisions.end() || rev_it->second != active_ptr) {
+                    engine->revisions.erase(*it);
+                    order.erase(it);
+                    evicted = true;
+                    break;
+                }
+            }
+            if (!evicted) break;
+        }
+        if (activate) {
+            engine->active_graphs[active_key] = g;
+        }
+        return GCLU_OK;
+    } catch (const std::bad_alloc &) {
+        return GCLU_ERR_NOMEM;
+    } catch (...) {
+        return GCLU_ERR_INVALID;
+    }
 }
 
 GCLU_API int gclu_engine_load_graph_memory(gclu_engine_t *engine, const char *json_utf8, size_t len, const char *expected_sha256) {
-    if (!engine || !json_utf8 || len == 0) return -1;
-    std::string raw(json_utf8, len);
+    return load_or_stage_graph_memory(engine, json_utf8, len, expected_sha256, true);
+}
 
-    std::string digest = gclu::sha256_hex(raw);
-    if (expected_sha256 && expected_sha256[0] != '\0') {
-        std::string exp = normalise_text(expected_sha256);
-        if (digest != exp) return -2;
-    }
-
-    std::shared_ptr<CompiledGraph> g;
-    if (!parse_graph(raw, digest, g)) return -3;
-
-    std::lock_guard<std::mutex> lock(engine->mu);
-    std::string active_key = g->tenant_id + ":" + g->graph_id;
-    std::string rev_key = active_key + ":" + g->revision;
-    engine->revisions[rev_key] = g;
-    engine->active_graphs[active_key] = g;
-    return 0;
+GCLU_API int gclu_engine_stage_graph_memory(gclu_engine_t *engine, const char *json_utf8, size_t len, const char *expected_sha256) {
+    return load_or_stage_graph_memory(engine, json_utf8, len, expected_sha256, false);
 }
 
 GCLU_API int gclu_engine_load_graph_file(gclu_engine_t *engine, const char *path, const char *expected_sha256) {
@@ -717,39 +845,87 @@ GCLU_API void gclu_engine_destroy(gclu_engine_t *engine) {
 
 GCLU_API gclu_session_t *gclu_session_start(gclu_engine_t *engine, const char *tenant_id, const char *graph_id, const char *call_id) {
     if (!engine || !tenant_id || !graph_id) return nullptr;
-    std::shared_ptr<const CompiledGraph> g;
-    {
-        std::lock_guard<std::mutex> lock(engine->mu);
-        std::string key = std::string(tenant_id) + ":" + graph_id;
-        auto it = engine->active_graphs.find(key);
-        if (it == engine->active_graphs.end()) return nullptr;
-        g = it->second;
+    try {
+        std::shared_ptr<const CompiledGraph> g;
+        {
+            std::lock_guard<std::mutex> lock(engine->mu);
+            std::string key = std::string(tenant_id) + ":" + graph_id;
+            auto it = engine->active_graphs.find(key);
+            if (it == engine->active_graphs.end()) return nullptr;
+            g = it->second;
+        }
+        auto *s = new gclu_session();
+        s->engine = engine;
+        s->graph = std::move(g);
+        s->call_id = call_id ? call_id : "";
+        s->current_node_id = s->graph->entry_node;
+        return s;
+    } catch (...) {
+        return nullptr;
     }
-    auto *s = new gclu_session();
-    s->engine = engine;
-    s->graph = std::move(g);
-    s->call_id = call_id ? call_id : "";
-    s->current_node_id = s->graph->entry_node;
-    return s;
 }
 
 GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, const char *input_utf8, gclu_turn_result_t *out_result) {
-    if (!session || !out_result) return -1;
-    session->last_used_jepa = false;
-    std::string input = input_utf8 ? input_utf8 : "";
-    session->fresh_entities.clear();
-
-    if (kind == GCLU_INPUT_EVENT && input == "session.start") {
-        session->populate_result_for_current_node(out_result);
-        return 0;
+    if (!session || !out_result) return GCLU_ERR_INVALID;
+    if (kind != GCLU_INPUT_SPEECH && kind != GCLU_INPUT_DTMF && kind != GCLU_INPUT_EVENT) {
+        return GCLU_ERR_INVALID;
     }
+    constexpr size_t kMaxInputBytes = 4096;
+    if (input_utf8 && std::strlen(input_utf8) > kMaxInputBytes) {
+        return GCLU_ERR_INVALID;
+    }
+    try {
+        std::string input = input_utf8 ? input_utf8 : "";
+
+        if (kind == GCLU_INPUT_EVENT) {
+            if (input == "session.start") {
+                session->last_used_jepa = false;
+                session->fresh_entities.clear();
+                session->started = true;
+                session->populate_result_for_current_node(out_result);
+                return GCLU_OK;
+            }
+            if (input == "barge_in" || input == "session.resume") {
+                session->last_used_jepa = false;
+                session->fresh_entities.clear();
+                session->populate_result_for_current_node(out_result);
+                return GCLU_OK;
+            }
+            return GCLU_ERR_INVALID;
+        }
+
+        const NodeDef &cur_before = session->graph->nodes.at(session->current_node_id);
+        if (cur_before.kind == "terminal" && session->subgraph_stack.empty()) {
+            session->last_used_jepa = false;
+            session->fresh_entities.clear();
+            session->populate_result_for_current_node(out_result);
+            return GCLU_OK;
+        }
+
+        constexpr size_t kMaxSessionTurns = 200;
+        if (session->total_turns >= kMaxSessionTurns) {
+            session->last_used_jepa = false;
+            session->fresh_entities.clear();
+            if (!session->graph->recovery_node_id.empty()) {
+                session->current_node_id = session->graph->recovery_node_id;
+            } else if (!session->graph->escalate_node_id.empty()) {
+                session->current_node_id = session->graph->escalate_node_id;
+            }
+            session->populate_result_for_current_node(out_result);
+            return GCLU_OK;
+        }
+        ++session->total_turns;
+        session->last_used_jepa = false;
+        session->fresh_entities.clear();
 
     const EdgeDef *matched_edge = nullptr;
     std::unordered_map<std::string, std::string> matched_entities;
     bool ambiguous_match = false;
 
-    for (const auto &edge : session->graph->edges) {
-        if (edge.from != session->current_node_id) continue;
+    auto e_it = session->graph->edges_by_from.find(session->current_node_id);
+    if (e_it != session->graph->edges_by_from.end()) {
+    for (size_t idx : e_it->second) {
+        const auto &edge = session->graph->edges[idx];
         std::unordered_map<std::string, std::string> candidate_entities;
         if (!session->edge_matches(edge, kind, input, candidate_entities)) continue;
         if (!session->explicit_confirmation_match(edge, kind, input)) continue;
@@ -779,6 +955,7 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
             }
         }
     }
+    }
 
     if (ambiguous_match) {
         /* Do not commit either edge's extracted entities or consult JEPA. */
@@ -791,13 +968,29 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
     }
 
     if (matched_edge) {
+        bool entities_changed = false;
         for (const auto &ek : matched_edge->clear_entities) {
-            session->entities.erase(ek);
+            if (session->entities.erase(ek) > 0) entities_changed = true;
             session->fresh_entities.erase(ek);
         }
         for (const auto &[ek, ev] : matched_entities) {
+            auto it = session->entities.find(ek);
+            if (it == session->entities.end() || it->second != ev) {
+                entities_changed = true;
+            }
             session->entities[ek] = ev;
             session->fresh_entities.insert(ek);
+        }
+        if (entities_changed) {
+            ++session->entity_generation;
+            session->confirmed_action_id.clear();
+        }
+        if (matched_edge->requires_confirmation) {
+            auto dst = session->graph->nodes.find(matched_edge->to);
+            if (dst != session->graph->nodes.end() && !dst->second.action_id.empty()) {
+                session->confirmed_action_id = dst->second.action_id;
+                session->confirmed_generation = session->entity_generation;
+            }
         }
         session->current_node_id = matched_edge->to;
         session->node_retries[session->current_node_id] = 0;
@@ -815,6 +1008,8 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
             if (edge.extract_entities.empty() && session->transition_allowed(edge)) cand_edges.push_back(&edge);
         }
         if (!cand_edges.empty()) {
+            const auto jepa_deadline = std::chrono::steady_clock::now() +
+                std::chrono::milliseconds(session->engine->config.jepa_timeout_ms ? session->engine->config.jepa_timeout_ms : 50);
             std::string ep = session->engine->config.jepa_endpoint;
             uint32_t tmo = session->engine->config.jepa_timeout_ms ? session->engine->config.jepa_timeout_ms : 50;
             std::ostringstream body;
@@ -823,7 +1018,9 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
                 if (c == '"' || c == '\\') esc_utt.push_back('\\');
                 esc_utt.push_back(c);
             }
-            body << "{\"graph_id\":\"" << session->graph->graph_id
+            body << "{\"tenant_id\":\"" << session->graph->tenant_id
+                 << "\",\"graph_id\":\"" << session->graph->graph_id
+                 << "\",\"revision\":\"" << session->graph->revision
                  << "\",\"utterance\":\"" << esc_utt
                  << "\",\"permitted_candidate_ids\":[";
             for (size_t i = 0; i < cand_edges.size(); ++i) {
@@ -928,7 +1125,7 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
             }
 #endif
             auto hdr_end = resp.find("\r\n\r\n");
-            if (hdr_end != std::string::npos) {
+            if (hdr_end != std::string::npos && std::chrono::steady_clock::now() <= jepa_deadline) {
                 gclu::JsonValue jresp;
                 std::string jerr;
                 if (gclu::parse_json(resp.substr(hdr_end + 4), jresp, jerr)) {
@@ -975,11 +1172,17 @@ GCLU_API int gclu_session_step(gclu_session_t *session, gclu_input_kind_t kind, 
     }
 
     session->populate_result_for_current_node(out_result);
-    return 0;
+    return GCLU_OK;
+    } catch (const std::bad_alloc &) {
+        return GCLU_ERR_NOMEM;
+    } catch (...) {
+        return GCLU_ERR_INVALID;
+    }
 }
 
 GCLU_API int gclu_session_action_result(gclu_session_t *session, int success, const char *payload_json, gclu_turn_result_t *out_result) {
-    if (!session || !out_result) return -1;
+    if (!session || !out_result) return GCLU_ERR_INVALID;
+    try {
     std::unordered_map<std::string, std::string> parsed_fields;
     if (payload_json && payload_json[0] != '\0') {
         gclu::JsonValue v;
@@ -1010,7 +1213,12 @@ GCLU_API int gclu_session_action_result(gclu_session_t *session, int success, co
         }
     }
 
-    return -1;
+    return GCLU_ERR_INVALID;
+    } catch (const std::bad_alloc &) {
+        return GCLU_ERR_NOMEM;
+    } catch (...) {
+        return GCLU_ERR_INVALID;
+    }
 }
 
 GCLU_API const char *gclu_session_get_revision(gclu_session_t *session) {
@@ -1025,6 +1233,97 @@ GCLU_API const char *gclu_session_get_entity(gclu_session_t *session, const char
 
 GCLU_API void gclu_session_end(gclu_session_t *session) {
     delete session;
+}
+
+GCLU_API int gclu_engine_set_write_policy(gclu_engine_t *engine, int allow_writes) {
+    if (!engine) return GCLU_ERR_INVALID;
+    std::lock_guard<std::mutex> lock(engine->mu);
+    engine->allow_writes = (allow_writes != 0);
+    return GCLU_OK;
+}
+
+GCLU_API int gclu_session_get_action_descriptor(gclu_session_t *session, uint32_t struct_version, gclu_action_descriptor_t *out_desc) {
+    if (!session || !out_desc || struct_version != GCLU_ACTION_ABI_V1) return GCLU_ERR_INVALID;
+    try {
+        const NodeDef &node = session->graph->nodes.at(session->current_node_id);
+        if (node.kind != "action" || node.action_id.empty() || session->pending_operation_id.empty()) {
+            return GCLU_ERR_INVALID;
+        }
+        auto ait = session->graph->actions.find(node.action_id);
+        if (ait == session->graph->actions.end()) return GCLU_ERR_INVALID;
+        const ActionDef &act = ait->second;
+
+        for (const auto &req : act.required_entities) {
+            auto eit = session->entities.find(req);
+            if (eit == session->entities.end() || eit->second.empty()) return GCLU_ERR_INVALID;
+        }
+
+        const bool is_write = (act.type == "write" || act.method == "POST" || act.method == "PUT" || act.method == "DELETE");
+        bool allow_writes = false;
+        if (session->engine) {
+            std::lock_guard<std::mutex> lock(session->engine->mu);
+            allow_writes = session->engine->allow_writes;
+        }
+        const bool authorized = (!is_write || allow_writes);
+
+        std::ostringstream payload;
+        payload << "{";
+        bool first = true;
+        for (const auto &[k, v] : session->entities) {
+            if (!first) payload << ",";
+            first = false;
+            payload << "\"" << k << "\":\"";
+            for (char c : v) {
+                if (c == '"' || c == '\\') payload << '\\';
+                payload << c;
+            }
+            payload << "\"";
+        }
+        payload << "}";
+
+        session->desc_method = act.method.empty() ? "POST" : act.method;
+        session->desc_endpoint = act.endpoint;
+        session->desc_payload_json = payload.str();
+
+        out_desc->struct_version = GCLU_ACTION_ABI_V1;
+        out_desc->action_id = node.action_id.c_str();
+        out_desc->operation_id = session->pending_operation_id.c_str();
+        out_desc->tenant_id = session->graph->tenant_id.c_str();
+        out_desc->graph_id = session->graph->graph_id.c_str();
+        out_desc->revision = session->graph->revision.c_str();
+        out_desc->method = session->desc_method.c_str();
+        out_desc->endpoint = session->desc_endpoint.c_str();
+        out_desc->payload_json = session->desc_payload_json.c_str();
+        out_desc->timeout_ms = static_cast<uint32_t>(act.timeout_ms > 0 ? act.timeout_ms : 2000);
+        out_desc->is_write = is_write ? 1 : 0;
+        out_desc->authorized = authorized ? 1 : 0;
+        return authorized ? GCLU_OK : GCLU_ERR_INVALID;
+    } catch (const std::bad_alloc &) {
+        return GCLU_ERR_NOMEM;
+    } catch (...) {
+        return GCLU_ERR_INVALID;
+    }
+}
+
+GCLU_API int gclu_session_submit_action_result(gclu_session_t *session, const gclu_action_result_v2_t *result, gclu_turn_result_t *out_result) {
+    if (!session || !result || !out_result || result->struct_version != GCLU_ACTION_ABI_V1) {
+        return GCLU_ERR_INVALID;
+    }
+    if (session->pending_operation_id.empty() || !result->operation_id ||
+        session->pending_operation_id != result->operation_id) {
+        return GCLU_ERR_INVALID;
+    }
+    if (result->status != GCLU_ACTION_STATUS_CONFIRMED &&
+        result->status != GCLU_ACTION_STATUS_REJECTED &&
+        result->status != GCLU_ACTION_STATUS_UNKNOWN) {
+        return GCLU_ERR_INVALID;
+    }
+    const int success = (result->status == GCLU_ACTION_STATUS_CONFIRMED) ? 1 : 0;
+    const int rc = gclu_session_action_result(session, success, result->payload_json ? result->payload_json : "{}", out_result);
+    if (rc == GCLU_OK) {
+        session->pending_operation_id.clear();
+    }
+    return rc;
 }
 
 } // extern "C"

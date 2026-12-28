@@ -6,6 +6,7 @@ from typing import Optional
 import typer
 
 from .ingest.audio import ingest_transcript_file
+from .ingest.discovery import discover_inputs
 from .ingest.markdown_kb import parse_markdown_kb
 from .ingest.openapi import import_openapi_actions
 from .models.graph_ir import CompiledGraphIR
@@ -47,8 +48,10 @@ def compile(
     out_dir: Path = typer.Option(Path("dist"), help="Output directory"),
 ) -> None:
     """Run the 6-stage GCLU compilation pipeline."""
-    kb_sections = [s for p in (kb_dir.glob("*.md") if kb_dir else []) for s in parse_markdown_kb(p)]
-    transcripts = [ingest_transcript_file(p) for p in (calls_dir.glob("*.txt") if calls_dir else [])]
+    kb_files = discover_inputs(kb_dir, {".md"}).accepted if kb_dir else []
+    call_files = discover_inputs(calls_dir, {".txt", ".json", ".jsonl"}).accepted if calls_dir else []
+    kb_sections = [s for p in kb_files for s in parse_markdown_kb(p)]
+    transcripts = [ingest_transcript_file(p) for p in call_files]
     actions = import_openapi_actions(openapi_file) if openapi_file else {}
 
     reasoning = load_provider_from_config(providers_config, profile_name=profile, role="reasoning")

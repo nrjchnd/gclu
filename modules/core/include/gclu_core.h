@@ -53,10 +53,32 @@ typedef struct {
     int            used_jepa_fallback;
 } gclu_turn_result_t;
 
+/*
+ * Error codes returned by integer-returning API functions:
+ *   0  Success
+ *  -1  Invalid argument, invalid state, or lookup/transition failure
+ *  -2  Graph SHA-256 digest mismatch
+ *  -3  Malformed JSON or graph validation error
+ *  -4  Memory allocation or resource limit failure
+ *
+ * Pointer lifetimes:
+ *  - Strings in gclu_turn_result_t and pointers returned by
+ *    gclu_session_get_revision / gclu_session_get_entity are owned by the
+ *    session and remain valid until the next gclu_session_* call on that
+ *    session or gclu_session_end(session).
+ *  - No C++ exceptions escape the C ABI.
+ */
+#define GCLU_OK          0
+#define GCLU_ERR_INVALID -1
+#define GCLU_ERR_DIGEST  -2
+#define GCLU_ERR_PARSE   -3
+#define GCLU_ERR_NOMEM   -4
+
 /* Engine lifecycle (loads and verifies immutable .gclu.json graphs) */
 GCLU_API gclu_engine_t *gclu_engine_create(const gclu_runtime_config_t *config);
 GCLU_API int            gclu_engine_load_graph_file(gclu_engine_t *engine, const char *path, const char *expected_sha256);
 GCLU_API int            gclu_engine_load_graph_memory(gclu_engine_t *engine, const char *json_utf8, size_t len, const char *expected_sha256);
+GCLU_API int            gclu_engine_stage_graph_memory(gclu_engine_t *engine, const char *json_utf8, size_t len, const char *expected_sha256);
 GCLU_API int            gclu_engine_activate_revision(gclu_engine_t *engine, const char *tenant_id, const char *graph_id, const char *revision);
 GCLU_API void           gclu_engine_destroy(gclu_engine_t *engine);
 
@@ -67,6 +89,42 @@ GCLU_API int             gclu_session_action_result(gclu_session_t *session, int
 GCLU_API const char     *gclu_session_get_revision(gclu_session_t *session);
 GCLU_API const char     *gclu_session_get_entity(gclu_session_t *session, const char *name);
 GCLU_API void            gclu_session_end(gclu_session_t *session);
+
+/* Versioned Action Execution & Correlation API (C02-C04, v1+) */
+#define GCLU_ACTION_ABI_V1 1
+
+typedef enum {
+    GCLU_ACTION_STATUS_PENDING   = 0,
+    GCLU_ACTION_STATUS_CONFIRMED = 1,
+    GCLU_ACTION_STATUS_REJECTED  = 2,
+    GCLU_ACTION_STATUS_UNKNOWN   = 3
+} gclu_action_status_t;
+
+typedef struct {
+    uint32_t    struct_version;
+    const char *action_id;
+    const char *operation_id;
+    const char *tenant_id;
+    const char *graph_id;
+    const char *revision;
+    const char *method;
+    const char *endpoint;
+    const char *payload_json;
+    uint32_t    timeout_ms;
+    int         is_write;
+    int         authorized;
+} gclu_action_descriptor_t;
+
+typedef struct {
+    uint32_t             struct_version;
+    const char          *operation_id;
+    gclu_action_status_t status;
+    const char          *payload_json;
+} gclu_action_result_v2_t;
+
+GCLU_API int gclu_engine_set_write_policy(gclu_engine_t *engine, int allow_writes);
+GCLU_API int gclu_session_get_action_descriptor(gclu_session_t *session, uint32_t struct_version, gclu_action_descriptor_t *out_desc);
+GCLU_API int gclu_session_submit_action_result(gclu_session_t *session, const gclu_action_result_v2_t *result, gclu_turn_result_t *out_result);
 
 #ifdef __cplusplus
 }

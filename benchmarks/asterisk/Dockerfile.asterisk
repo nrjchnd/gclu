@@ -1,0 +1,55 @@
+FROM ubuntu:24.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update -qq && apt-get install -y -qq \
+    asterisk \
+    asterisk-dev \
+    build-essential \
+    cmake \
+    libcurl4-openssl-dev \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /src
+
+# Copy GCLU core, asterisk adapter, and example graphs
+COPY modules/core /src/modules/core
+COPY modules/asterisk /src/modules/asterisk
+COPY modules/examples /src/modules/examples
+COPY benchmarks/asterisk/asterisk_module/app_gclu_ast.c /src/app_gclu_ast.c
+
+# Build libgclu_core_static and asterisk_gclu_adapter with -fPIC
+RUN cmake -S /src/modules/asterisk -B /src/build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=ON && \
+    cmake --build /src/build -j$(nproc)
+
+# Compile native Asterisk module app_gclu_ast.so into Asterisk's actual module dir
+RUN MODDIR=$(dirname $(find /usr/lib -name "app_dial.so" | head -n1)) && \
+    echo "Installing app_gclu_ast.so into $MODDIR" && \
+    gcc -shared -fPIC -O2 -Wall -Wextra \
+    -D_REENTRANT -D_GNU_SOURCE \
+    -I/src/modules/core/include \
+    -I/src/modules/asterisk/include \
+    /src/app_gclu_ast.c \
+    /src/build/libasterisk_gclu_adapter.a \
+    /src/build/gclu_core_build/libgclu_core_static.a \
+    -o "$MODDIR/app_gclu_ast.so" \
+    -lcurl -lstdc++ -lpthread -lm
+
+# Install Asterisk config, GCLU config, runtime graph (with reservation API in graph), and static prompt audio
+RUN mkdir -p /etc/asterisk/gclu /var/lib/asterisk/sounds/en /usr/share/asterisk/sounds/en /tmp/gclu_media
+COPY modules/examples/restaurant-booking.gclu.json /etc/asterisk/gclu/restaurant-booking.gclu.json
+RUN sed -i 's|https://api.example.local/v1/reservations|http://mock-reservation-api:8080/v1/reservations|g' /etc/asterisk/gclu/restaurant-booking.gclu.json
+COPY benchmarks/asterisk/gclu.config.json /etc/asterisk/gclu/gclu.config.json
+COPY benchmarks/asterisk/media/gclu_prompt_ref.ulaw /var/lib/asterisk/sounds/en/gclu_prompt_ref.ulaw
+COPY benchmarks/asterisk/media/gclu_prompt_ref.ulaw /usr/share/asterisk/sounds/en/gclu_prompt_ref.ulaw
+COPY benchmarks/asterisk/asterisk_conf/pjsip.conf /etc/asterisk/pjsip.conf
+COPY benchmarks/asterisk/asterisk_conf/extensions.conf /etc/asterisk/extensions.conf
+COPY benchmarks/asterisk/asterisk_conf/modules.conf /etc/asterisk/modules.conf
+COPY benchmarks/asterisk/asterisk_conf/logger.conf /etc/asterisk/logger.conf
+
+EXPOSE 5060/udp 9101/tcp
+
+CMD ["/usr/sbin/asterisk", "-f", "-vvv"]

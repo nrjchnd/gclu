@@ -29,7 +29,12 @@ jobs:
           python -m pip install -e compiler pytest
           python -m pytest compiler/tests -v
 
-      - name: Run GCLU Conformance Suite (Phase 3)
+      - name: Run full isolated readiness, sanitizer, and per-driver conformance gates
         run: |
-          python conformance/runner.py --report-dir conformance/reports
-          python -m pytest conformance/tests -v
+          bash scripts/check-readiness.sh
+          bash scripts/test-container.sh build bash /src/scripts/check-sanitizers.sh
+          bash scripts/test-container.sh suite bash /src/scripts/check-core.sh bash -ec '
+            for rt in core livekit asterisk; do
+              python3 /src/conformance/runner.py --runtime "$rt" --report-dir /tmp/reports
+            done
+          '

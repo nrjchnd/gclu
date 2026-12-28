@@ -51,22 +51,24 @@ static void run_latency_bench(int num_nodes, int iterations) {
     }
 
     gclu_engine_t *engine = gclu_engine_create(nullptr);
-    gclu_engine_load_graph_file(engine, path.c_str(), nullptr);
+    if (!engine || gclu_engine_load_graph_file(engine, path.c_str(), nullptr) != 0) std::abort();
 
     std::string gid = "synth-" + std::to_string(num_nodes);
     std::vector<double> us;
     us.reserve(iterations);
 
     gclu_session_t *sess = gclu_session_start(engine, "bench", gid.c_str(), "b-1");
+    if (!sess) std::abort();
     gclu_turn_result_t res{};
     for (int i = 0; i < iterations; ++i) {
         auto t0 = std::chrono::steady_clock::now();
-        gclu_session_step(sess, GCLU_INPUT_SPEECH, "next", &res);
+        if (gclu_session_step(sess, GCLU_INPUT_SPEECH, "next", &res) != 0) std::abort();
         auto t1 = std::chrono::steady_clock::now();
         us.push_back(std::chrono::duration<double, std::micro>(t1 - t0).count());
         if (res.outcome == GCLU_OUTCOME_TERMINAL) {
             gclu_session_end(sess);
             sess = gclu_session_start(engine, "bench", gid.c_str(), "b-1");
+            if (!sess) std::abort();
         }
     }
     gclu_session_end(sess);
@@ -94,12 +96,15 @@ static void run_concurrency_bench(int num_threads, int sessions_per_thread) {
             sessions.reserve(sessions_per_thread);
             for (int s = 0; s < sessions_per_thread; ++s) {
                 auto *sess = gclu_session_start(engine, "demo-bistro", "restaurant-booking", "conc");
+                if (!sess) std::abort();
                 gclu_turn_result_t res{};
-                gclu_session_step(sess, GCLU_INPUT_SPEECH, "book a table", &res);
-                gclu_session_step(sess, GCLU_INPUT_SPEECH, "eight", &res);
-                gclu_session_step(sess, GCLU_INPUT_SPEECH, "eight", &res);
-                gclu_session_step(sess, GCLU_INPUT_DTMF, "1", &res);
-                gclu_session_action_result(sess, 1, "{}", &res);
+                if (gclu_session_step(sess, GCLU_INPUT_SPEECH, "book a table", &res) != 0) std::abort();
+                if (gclu_session_step(sess, GCLU_INPUT_SPEECH, "eight", &res) != 0) std::abort();
+                if (gclu_session_step(sess, GCLU_INPUT_SPEECH, "eight", &res) != 0) std::abort();
+                if (gclu_session_step(sess, GCLU_INPUT_DTMF, "1", &res) != 0) std::abort();
+                if (res.outcome != GCLU_OUTCOME_ACTION) std::abort();
+                if (gclu_session_action_result(sess, 1, "{}", &res) != 0) std::abort();
+                if (res.outcome != GCLU_OUTCOME_TERMINAL) std::abort();
                 sessions.push_back(sess);
             }
             for (auto *sess : sessions) gclu_session_end(sess);

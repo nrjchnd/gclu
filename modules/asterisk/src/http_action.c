@@ -1,95 +1,109 @@
 #include "asterisk_gclu.h"
+#include <curl/curl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <sys/socket.h>
-#include <sys/time.h>
-#include <unistd.h>
-#endif
+#define GCLU_HTTP_MAX_RESPONSE_BYTES 65536
+
+typedef struct {
+    char  *data;
+    size_t len;
+    size_t cap;
+    int    overflow;
+} gclu_http_buf_t;
+
+static size_t gclu_http_write_cb(void *ptr, size_t size, size_t nmemb, void *userdata) {
+    gclu_http_buf_t *buf = (gclu_http_buf_t *)userdata;
+    size_t bytes = size * nmemb;
+    if (size != 0 && bytes / size != nmemb) {
+        buf->overflow = 1;
+        return 0;
+    }
+    if (buf->len + bytes >= buf->cap) {
+        buf->overflow = 1;
+        return 0;
+    }
+    memcpy(buf->data + buf->len, ptr, bytes);
+    buf->len += bytes;
+    buf->data[buf->len] = '\0';
+    return bytes;
+}
+
+static int gclu_http_is_approved_origin(const char *url) {
+    if (!url) return 0;
+    if (strncmp(url, "https://", 8) == 0 && url[8] != '\0') return 1;
+    if (strncmp(url, "http://127.0.0.1", 16) == 0 && (url[16] == ':' || url[16] == '/' || url[16] == '\0')) return 1;
+    if (strncmp(url, "http://localhost", 16) == 0 && (url[16] == ':' || url[16] == '/' || url[16] == '\0')) return 1;
+    if (strncmp(url, "http://[::1]", 12) == 0 && (url[12] == ':' || url[12] == '/' || url[12] == '\0')) return 1;
+    return 0;
+}
+
+static int gclu_http_validate_business_body(const char *body, size_t len) {
+    if (!body || len == 0) return 0;
+    const char *p = body;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') ++p;
+    if (*p != '{') return 0;
+    if (strstr(body, "\"status\":\"rejected\"") || strstr(body, "\"status\": \"rejected\"")) return 0;
+    if (strstr(body, "\"status\":\"unknown\"") || strstr(body, "\"status\": \"unknown\"")) return 0;
+    if (strstr(body, "\"ok\":false") || strstr(body, "\"ok\": false")) return 0;
+    return 1;
+}
 
 int gclu_http_dispatch_default(const char *method, const char *url, const char *body_json, int timeout_ms, char *resp_buf, size_t resp_sz) {
     if (!method || !url || !resp_buf || resp_sz == 0) return -1;
-    if (strncmp(url, "http://", 7) != 0) {
-        snprintf(resp_buf, resp_sz, "{\"ok\":true}");
-        return 0;
+    resp_buf[0] = '\0';
+
+    if (!gclu_http_is_approved_origin(url)) {
+        return -1;
     }
 
-    const char *p = url + 7;
-    const char *slash = strchr(p, '/');
-    char hostport[256] = {0};
-    const char *path = slash ? slash : "/";
-    size_t hplen = slash ? (size_t)(slash - p) : strlen(p);
-    if (hplen >= sizeof(hostport)) return -1;
-    memcpy(hostport, p, hplen);
+    CURL *curl = curl_easy_init();
+    if (!curl) return -1;
 
-    char *colon = strchr(hostport, ':');
-    const char *port = "80";
-    if (colon) {
-        *colon = '\0';
-        port = colon + 1;
+    char *raw = (char *)malloc(GCLU_HTTP_MAX_RESPONSE_BYTES);
+    if (!raw) {
+        curl_easy_cleanup(curl);
+        return -1;
     }
+    raw[0] = '\0';
+    gclu_http_buf_t buf = { .data = raw, .len = 0, .cap = GCLU_HTTP_MAX_RESPONSE_BYTES, .overflow = 0 };
 
-    const char *body = body_json ? body_json : "{}";
-    char req[2048];
-    int rlen = snprintf(req, sizeof(req),
-                        "%s %s HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
-                        method, path, hostport, strlen(body), body);
-    if (rlen <= 0 || (size_t)rlen >= sizeof(req)) return -1;
+    long tmo = (timeout_ms > 0) ? (long)timeout_ms : 2000L;
+    long connect_tmo = (tmo < 1000L) ? tmo : 1000L;
+    const char *payload = body_json ? body_json : "{}";
 
-    struct addrinfo hints;
-    memset(&hints, 0, sizeof(hints));
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    struct addrinfo *ai = NULL;
-    if (getaddrinfo(hostport, port, &hints, &ai) != 0 || !ai) return -1;
+    struct curl_slist *headers = NULL;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method);
+    if (strcmp(method, "GET") != 0 && strcmp(method, "HEAD") != 0) {
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, payload);
+    }
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, connect_tmo);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, tmo);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, gclu_http_write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &buf);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+
+    CURLcode res = curl_easy_perform(curl);
+    long http_code = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &http_code);
+
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
 
     int rc = -1;
-    int tmo = timeout_ms > 0 ? timeout_ms : 2000;
-
-#if defined(_WIN32)
-    SOCKET fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-    if (fd != INVALID_SOCKET) {
-        DWORD tv = (DWORD)tmo;
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
-        if (connect(fd, ai->ai_addr, (int)ai->ai_addrlen) == 0) {
-            send(fd, req, rlen, 0);
-            char raw[4096] = {0};
-            int n = recv(fd, raw, sizeof(raw) - 1, 0);
-            if (n > 0) {
-                char *sep = strstr(raw, "\r\n\r\n");
-                snprintf(resp_buf, resp_sz, "%s", sep ? sep + 4 : raw);
-                rc = 0;
-            }
-        }
-        closesocket(fd);
+    if (res == CURLE_OK && !buf.overflow && http_code >= 200 && http_code < 300 &&
+        gclu_http_validate_business_body(buf.data, buf.len)) {
+        snprintf(resp_buf, resp_sz, "%s", buf.data);
+        rc = 0;
     }
-#else
-    int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
-    if (fd >= 0) {
-        struct timeval tv = { tmo / 1000, (tmo % 1000) * 1000 };
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        if (connect(fd, ai->ai_addr, ai->ai_addrlen) == 0) {
-            send(fd, req, (size_t)rlen, 0);
-            char raw[4096] = {0};
-            ssize_t n = recv(fd, raw, sizeof(raw) - 1, 0);
-            if (n > 0) {
-                char *sep = strstr(raw, "\r\n\r\n");
-                snprintf(resp_buf, resp_sz, "%s", sep ? sep + 4 : raw);
-                rc = 0;
-            }
-        }
-        close(fd);
-    }
-#endif
-    freeaddrinfo(ai);
+    free(raw);
     return rc;
 }

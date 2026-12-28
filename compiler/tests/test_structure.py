@@ -70,3 +70,34 @@ def test_transfer_action_counts_as_a_completion_path():
     )
     report = verify_graph_static(graph)
     assert not any("no path to terminal or transfer completion" in error for error in report.errors)
+
+
+def test_implicit_subgraph_return_cycle_and_recovery_completion():
+    cycle_graph = make_graph(
+        {
+            "start": {"kind": "entry"},
+            "call": {"kind": "subgraph", "subgraph_id": "sub_entry"},
+            "sub_entry": {"kind": "terminal"},
+            "done": {"kind": "terminal"},
+        },
+        [
+            {"id": "go", "from": "start", "to": "call", "expressions": {"exact": ["go"]}},
+            {"id": "loop", "from": "call", "to": "call"},
+        ],
+    )
+    report = verify_graph_static(cycle_graph)
+    assert any("Unbounded automatic cycle" in error for error in report.errors)
+
+    dead_recovery = make_graph(
+        {
+            "start": {"kind": "entry"},
+            "mid": {"kind": "collect"},
+            "done": {"kind": "terminal"},
+        },
+        [
+            {"id": "go", "from": "start", "to": "done", "expressions": {"exact": ["go"]}},
+            {"id": "to_mid", "from": "start", "to": "mid", "expressions": {"exact": ["mid"]}},
+        ],
+    )
+    rec_report = verify_graph_static(dead_recovery)
+    assert any("mid" in error and "no path to terminal or transfer completion" in error for error in rec_report.errors)

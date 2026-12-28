@@ -31,12 +31,6 @@ class RoutedSip:
     revision: str
 
 
-TENANT_ROUTES = {
-    "+61390001111": ("demo-bistro", "restaurant-booking", "2026.12.27-1", "sip:ast-01.gclu.local:5060"),
-    "+61390002222": ("demo-retail", "order-status-ivr", "2026.12.27-1", "sip:fs-01.gclu.local:5060"),
-}
-
-
 def route_invite(
     invite: SipInvite,
     active_sessions: Dict[str, int],
@@ -44,14 +38,22 @@ def route_invite(
     config_file: Optional[Path] = None,
     db_path: Optional[Path] = None,
     url_template: Optional[str] = None,
+    routes: Optional[Dict[str, tuple]] = None,
+    default_media_node: Optional[str] = None,
     event_bus_emit: Optional[Callable[[str, dict], None]] = None,
 ) -> RoutedSip:
-    if invite.ruri_did not in TENANT_ROUTES and not (config_file or db_path or url_template):
+    route_table = routes or {}
+    if invite.ruri_did not in route_table and not (config_file or db_path or url_template):
         raise ValueError(f"404 Unknown DID {invite.ruri_did}")
 
-    tenant, graph_id, rev, media = TENANT_ROUTES.get(
+    tenant, graph_id, rev, media = route_table.get(
         invite.ruri_did,
-        (invite.headers.get("X-GCLU-Tenant", "default"), "dynamic", "1", "sip:ast-01.gclu.local:5060"),
+        (
+            invite.headers.get("X-GCLU-Tenant", ""),
+            invite.headers.get("X-GCLU-Graph", ""),
+            invite.headers.get("X-GCLU-Revision", ""),
+            default_media_node or invite.headers.get("X-GCLU-Media-Node", ""),
+        ),
     )
     ctx = CallContext(
         did=invite.ruri_did,

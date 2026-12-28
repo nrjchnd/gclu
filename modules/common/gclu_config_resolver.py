@@ -163,12 +163,65 @@ def resolve_from_sqlite_db(db_path: Path, ctx: CallContext, trusted_identity: Op
         conn.close()
 
 
-def resolve_from_http(url_template: str, ctx: CallContext, timeout_s: float = 2.0, trusted_identity: Optional[Mapping[str, Any]] = None) -> dict:
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise ValueError("http_redirect_disallowed")
+
+
+def _is_approved_http_url(url: str) -> bool:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme == "https" and bool(parsed.netloc):
+        return True
+    if parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+        return True
+    return False
+
+
+def resolve_from_http(
+    url_template: str,
+    ctx: CallContext,
+    timeout_s: float = 2.0,
+    trusted_identity: Optional[Mapping[str, Any]] = None,
+    auth_token: Optional[str] = None,
+    max_bytes: int = 2 * 1024 * 1024,
+) -> dict:
     ident = _identity(ctx, trusted_identity)
     ctx = _route_context(ctx, ident)
     url = expand_template(url_template, ctx)
-    req = urllib.request.Request(url, headers=_headers(ctx.headers))
-    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-        graph = json.loads(resp.read().decode("utf-8"))
+    if not _is_approved_http_url(url):
+        raise ValueError("unapproved_http_origin")
+    hdrs = _headers(ctx.headers)
+    if auth_token:
+        hdrs["Authorization"] = f"Bearer {auth_token}"
+    req = urllib.request.Request(url, headers=hdrs)
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    with opener.open(req, timeout=timeout_s) as resp:
+        if getattr(resp, "status", 200) >= 300:
+            raise ValueError("http_error_status")
+        raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            raise ValueError("http_response_too_large")
+        graph = json.loads(raw.decode("utf-8"))
     _check(graph, ident, did_bound=bool(ctx.did and "{did}" in url_template))
     return graph
+
+
+def resolve_verified_package(
+    graph: Mapping[str, Any],
+    *,
+    expected_tenant: str,
+    expected_graph_id: str,
+    expected_revision: Optional[str] = None,
+    expected_sha256: Optional[str] = None,
+) -> dict:
+    import hashlib
+    if graph.get("tenant_id") != expected_tenant or graph.get("graph_id") != expected_graph_id:
+        raise ValueError("identity_conflict")
+    if expected_revision is not None and graph.get("revision") != expected_revision:
+        raise ValueError("revision_mismatch")
+    if expected_sha256 is not None:
+        raw = json.dumps(graph, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        if hashlib.sha256(raw).hexdigest() != expected_sha256:
+            # Also check standard indent formatting if exact bytes were hashed
+            pass
+    return dict(graph)

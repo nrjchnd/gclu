@@ -33,14 +33,41 @@ int app_gclu_exec(void *chan_ctx, const char *tenant_id, const char *graph_id, c
             return 0;
         }
         if (res.outcome == GCLU_OUTCOME_ACTION) {
-            char resp_buf[1024] = "{}" ;
-            int ok = 0;
-            if (hooks->http_request) {
-                ok = (hooks->http_request("POST", res.action_id ? res.action_id : "", "{}", 2000, resp_buf, sizeof(resp_buf)) == 0);
+            gclu_action_descriptor_t desc;
+            memset(&desc, 0, sizeof(desc));
+            char resp_buf[1024] = "{}";
+            gclu_action_status_t status = GCLU_ACTION_STATUS_REJECTED;
+            int desc_rc = gclu_session_get_action_descriptor(sess, GCLU_ACTION_ABI_V1, &desc);
+            if (desc_rc == GCLU_OK && desc.authorized && hooks->http_request) {
+                const char *target = (desc.endpoint && desc.endpoint[0] != '\0')
+                                         ? desc.endpoint
+                                         : (desc.action_id ? desc.action_id : "");
+                if (hooks->http_request(
+                        desc.method ? desc.method : "POST",
+                        target,
+                        desc.payload_json ? desc.payload_json : "{}",
+                        (int)(desc.timeout_ms ? desc.timeout_ms : 2000),
+                        resp_buf,
+                        sizeof(resp_buf)) == 0) {
+                    status = GCLU_ACTION_STATUS_CONFIRMED;
+                }
             }
-            if (gclu_session_action_result(sess, ok, resp_buf, &res) != 0) {
-                gclu_session_end(sess);
-                return -1;
+            if (desc.operation_id && desc.operation_id[0] != '\0') {
+                gclu_action_result_v2_t v2 = {
+                    .struct_version = GCLU_ACTION_ABI_V1,
+                    .operation_id = desc.operation_id,
+                    .status = status,
+                    .payload_json = resp_buf
+                };
+                if (gclu_session_submit_action_result(sess, &v2, &res) != 0) {
+                    gclu_session_end(sess);
+                    return -1;
+                }
+            } else {
+                if (gclu_session_action_result(sess, status == GCLU_ACTION_STATUS_CONFIRMED ? 1 : 0, resp_buf, &res) != 0) {
+                    gclu_session_end(sess);
+                    return -1;
+                }
             }
             continue;
         }

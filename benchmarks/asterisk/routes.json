@@ -1,0 +1,19 @@
+{
+  "rules": [
+    {
+      "match": { "did": "1001" },
+      "tenant_id": "demo-bistro",
+      "graph_id": "restaurant-booking"
+    },
+    {
+      "match": { "did": "+61390001111" },
+      "tenant_id": "demo-bistro",
+      "graph_id": "restaurant-booking"
+    },
+    {
+      "match": { "did": "+61390002222" },
+      "tenant_id": "demo-retail",
+      "graph_id": "order-status-ivr"
+    }
+  ]
+}

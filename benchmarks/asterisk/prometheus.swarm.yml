@@ -1,0 +1,43 @@
+global:
+  scrape_interval: 2s
+  evaluation_interval: 2s
+
+scrape_configs:
+  - job_name: "asterisk_gclu"
+    dns_sd_configs:
+      - names: ["tasks.asterisk"]
+        type: A
+        port: 9101
+
+  - job_name: "gclu_jepa"
+    dns_sd_configs:
+      - names: ["tasks.jepa"]
+        type: A
+        port: 8090
+
+  - job_name: "websocket_gclu"
+    scheme: https
+    tls_config:
+      insecure_skip_verify: true
+    dns_sd_configs:
+      - names: ["tasks.websocket"]
+        type: A
+        port: 8443
+
+  - job_name: "compiler_graph_host"
+    dns_sd_configs:
+      - names: ["tasks.compiler-graph-host"]
+        type: A
+        port: 8070
+
+  - job_name: "sipp"
+    dns_sd_configs:
+      - names: ["tasks.sipp"]
+        type: A
+        port: 9102
+
+  - job_name: "mock_api"
+    dns_sd_configs:
+      - names: ["tasks.mock-reservation-api"]
+        type: A
+        port: 8080

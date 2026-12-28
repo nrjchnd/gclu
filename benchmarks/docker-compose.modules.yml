@@ -1,0 +1,93 @@
+services:
+  core:
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile.module-runner
+    volumes:
+      - ..:/workspace:ro
+    command: >
+      bash -lc "rm -rf /tmp/w && cp -r /workspace /tmp/w &&
+      cmake -S /tmp/w/modules/core -B /tmp/w/build-core -DCMAKE_BUILD_TYPE=Release &&
+      cmake --build /tmp/w/build-core -j$$(nproc) &&
+      ctest --test-dir /tmp/w/build-core --output-on-failure"
+
+  common:
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile.module-runner
+    volumes:
+      - ..:/workspace:ro
+    command: >
+      bash -lc "rm -rf /tmp/w && cp -r /workspace /tmp/w &&
+      cmake -S /tmp/w/modules/core -B /tmp/w/build-core -DCMAKE_BUILD_TYPE=Release &&
+      cmake --build /tmp/w/build-core -j$$(nproc) &&
+      GCLU_CORE_LIB=/tmp/w/build-core/libgclu_core.so PYTHONPATH=/tmp/w/compiler/src:/tmp/w/modules/common
+      pytest -v /tmp/w/modules/common/tests"
+
+  asterisk-unit:
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile.module-runner
+    volumes:
+      - ..:/workspace:ro
+    command: >
+      bash -lc "rm -rf /tmp/w && cp -r /workspace /tmp/w &&
+      cmake -S /tmp/w/modules/asterisk -B /tmp/w/build-ast -DCMAKE_BUILD_TYPE=Release &&
+      cmake --build /tmp/w/build-ast -j$$(nproc) &&
+      ctest --test-dir /tmp/w/build-ast --output-on-failure"
+
+  freeswitch:
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile.module-runner
+    volumes:
+      - ..:/workspace:ro
+    command: ["bash", "/workspace/benchmarks/freeswitch/test.sh"]
+
+  janus:
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile.module-runner
+    volumes:
+      - ..:/workspace:ro
+    command: ["bash", "/workspace/benchmarks/janus/test.sh"]
+
+  unimrcp:
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile.module-runner
+    volumes:
+      - ..:/workspace:ro
+    command: ["bash", "/workspace/benchmarks/unimrcp/test.sh"]
+
+  opensips:
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile.module-runner
+    volumes:
+      - ..:/workspace:ro
+    command: ["bash", "/workspace/benchmarks/opensips/test.sh"]
+
+  kamailio:
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile.module-runner
+    volumes:
+      - ..:/workspace:ro
+    command: ["bash", "/workspace/benchmarks/kamailio/test.sh"]
+
+  livekit:
+    build:
+      context: ..
+      dockerfile: benchmarks/Dockerfile.module-runner
+    volumes:
+      - ..:/workspace:ro
+    command: ["bash", "/workspace/benchmarks/livekit/test.sh"]
+
+  websocket:
+    build:
+      context: ..
+      dockerfile: benchmarks/websocket/Dockerfile
+    volumes:
+      - ..:/workspace:ro
+    command: ["bash", "/workspace/benchmarks/websocket/test.sh"]

@@ -1,0 +1,17 @@
+FROM python:3.11-slim
+
+WORKDIR /app
+RUN pip install --no-cache-dir pydantic jsonschema
+COPY compiler/src /app/compiler/src
+COPY modules/examples /app/graphs
+COPY benchmarks/asterisk/routes.json /app/routes.json
+
+RUN sed -i 's|https://api.example.local/v1/reservations|http://mock-reservation-api:8080/v1/reservations|g' /app/graphs/restaurant-booking.gclu.json
+
+ENV PYTHONPATH=/app/compiler/src
+ENV GCLU_HOST_PORT=8070
+ENV GCLU_GRAPH_DIR=/app/graphs
+ENV GCLU_ROUTES_FILE=/app/routes.json
+
+EXPOSE 8070
+CMD ["python", "-u", "-m", "gclu_compiler.graph_host"]

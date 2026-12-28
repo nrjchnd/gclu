@@ -8,6 +8,8 @@ if(NOT TARGET gclu_core_static)
     add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../core ${CMAKE_CURRENT_BINARY_DIR}/gclu_core_build)
 endif()
 
+find_package(CURL REQUIRED)
+
 add_library(asterisk_gclu_adapter STATIC
     src/res_gclu.c
     src/app_gclu.c
@@ -15,7 +17,16 @@ add_library(asterisk_gclu_adapter STATIC
     src/stasis_gclu.c
 )
 target_include_directories(asterisk_gclu_adapter PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
-target_link_libraries(asterisk_gclu_adapter PUBLIC gclu_core_static)
+target_link_libraries(asterisk_gclu_adapter PUBLIC gclu_core_static CURL::libcurl)
+
+add_library(asterisk_gclu_shared SHARED
+    src/res_gclu.c
+    src/app_gclu.c
+    src/http_action.c
+    src/stasis_gclu.c
+)
+target_include_directories(asterisk_gclu_shared PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(asterisk_gclu_shared PUBLIC gclu_core CURL::libcurl)
 
 enable_testing()
 add_executable(test_asterisk_gclu tests/test_asterisk_gclu.c)
